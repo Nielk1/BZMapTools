@@ -49,6 +49,20 @@ public abstract class TerFileBase
     public Color24[,] ColorMap { get; protected set; }
     public byte[][,] Alpha { get; protected set; }
     public CellType[,] Cell { get; protected set; }
+
+    /// <summary>
+    /// Cluster info.
+    /// Bits 0-3:   Tile index for layer 0.
+    /// Bits 4-7:   Tile index for layer 1.
+    /// Bits 8-11:  Tile index for layer 2.
+    /// Bits 12-15: Tile index for layer 3.
+    /// Bit 16:     Cluster Visibility for layer 0.
+    /// Bit 17:     Cluster Visibility for layer 1.
+    /// Bit 18:     Cluster Visibility for layer 2.
+    /// Bit 19:     Cluster Visibility for layer 3.
+    /// Bits 20-23: Cluster owner team.
+    /// Bits 24-25: Cluster build type.
+    /// </summary>
     public UInt32[,] Info { get; protected set; }
     public byte[,] TextureLayer0 { get; protected set; }
     public byte[,] TextureLayer1 { get; protected set; }
@@ -204,7 +218,7 @@ public abstract class TerFileBase
                 /* E E E A A B B */ ReadClusterHeights(reader, x, y, !haveHeight);
                 /* E E E X X     */ ReadClusterNormals(reader, x, y);
                 /* E E E X X X X */ ReadClusterColors(reader, x, y, !haveColor);
-                /* E E E         */ ReadClusterAlpha(reader, x, y, 0, !haveAlpha1);
+                /* E E E         */ ReadClusterAlpha(reader, x, y, 0, false);
                 /* E E E X X X X */ ReadClusterAlpha(reader, x, y, 1, !haveAlpha1);
                 /* E E E X X X X */ ReadClusterAlpha(reader, x, y, 2, !haveAlpha2);
                 /* E E E X X X X */ ReadClusterAlpha(reader, x, y, 3, !haveAlpha3);
@@ -212,8 +226,6 @@ public abstract class TerFileBase
                 /* E F F X X X X */ ReadClusterCell(reader, x, y, !haveCell);
                 /*       X X X X */ ReadClusterInfo(reader, x, y);
                 /*             X */ ReadClusterLayerConfig(reader, x, y);
-                if (Version < 3) reader.ReadBytes(25); // determine what these are for as they're not used in any release version
-                if (Version == 2) reader.ReadByte(); // determine what these are for as they're not used in any release version
             }
         }
     }
@@ -221,20 +233,20 @@ public abstract class TerFileBase
     protected void ReadClusterTruncateFlags(BinaryReader reader, out bool haveHeight, out bool haveColor, out bool haveAlpha1, out bool haveAlpha2, out bool haveAlpha3, out bool haveCell)
     {
         haveHeight = true;
-        haveColor = true;
+        haveColor  = true;
         haveAlpha1 = true;
         haveAlpha2 = true;
         haveAlpha3 = true;
-        haveCell = true;
+        haveCell   = true;
         if (Version >= 5)
         {
             byte CompressionData = reader.ReadByte();
-            haveHeight = (CompressionData & 1) != 0;
-            haveColor = (CompressionData & (1 << 1)) != 0;
+            haveHeight = (CompressionData & (1 << 0)) != 0;
+            haveColor  = (CompressionData & (1 << 1)) != 0;
             haveAlpha1 = (CompressionData & (1 << 2)) != 0;
             haveAlpha2 = (CompressionData & (1 << 3)) != 0;
             haveAlpha3 = (CompressionData & (1 << 4)) != 0;
-            haveCell = (CompressionData & (1 << 5)) != 0;
+            haveCell   = (CompressionData & (1 << 5)) != 0;
         }
     }
     protected abstract void ReadClusterHeights(BinaryReader reader, int x, int y, bool compressed);
@@ -317,11 +329,14 @@ public abstract class TerFileBase
         byte t1 = reader.ReadByte();
         byte t2 = reader.ReadByte();
         byte t3 = reader.ReadByte();
-        Info[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = (UInt32)(t3 << 24 | t2 << 16 | t1 << 8 | t0);
-        TextureLayer0[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = t0;
-        TextureLayer1[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = t1;
-        TextureLayer2[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = t2;
-        TextureLayer3[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = t3;
+        Info[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = (UInt32)( ((t0 & 0xF) <<  0)
+                                                           | ((t1 & 0xF) <<  4)
+                                                           | ((t2 & 0xF) <<  8)
+                                                           | ((t3 & 0xF) << 12));
+        TextureLayer0[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = (byte)(t0 & 0xF);
+        TextureLayer1[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = (byte)(t1 & 0xF);
+        TextureLayer2[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = (byte)(t2 & 0xF);
+        TextureLayer3[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = (byte)(t3 & 0xF);
     }
     protected void ReadClusterCell(BinaryReader reader, int x, int y, bool compressed)
     {
@@ -372,9 +387,9 @@ public abstract class TerFileBase
 
         UInt32 value = reader.ReadUInt32();
         Info[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = value;
-        TextureLayer0[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = (byte)(value & 0xF);
-        TextureLayer1[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = (byte)((value >> 4) & 0xF);
-        TextureLayer2[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = (byte)((value >> 8) & 0xF);
+        TextureLayer0[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = (byte)((value >>  0) & 0xF);
+        TextureLayer1[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = (byte)((value >>  4) & 0xF);
+        TextureLayer2[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = (byte)((value >>  8) & 0xF);
         TextureLayer3[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = (byte)((value >> 12) & 0xF);
     }
     protected void ReadClusterLayerConfig(BinaryReader reader, int x, int y)
@@ -397,17 +412,13 @@ public abstract class TerFileBase
     // x, y are vertex (grid) coordinates; the containing cluster is selected internally.
 
     /// <summary>Tile index (0-15) for the given layer.</summary>
-    public byte GetTextureLayer(int layer, int x, int y)
-        => (byte)((Info[y / CLUSTER_SIZE, x / CLUSTER_SIZE] >> (layer * 4)) & 0xF);
+    public byte GetTextureLayer(int layer, int x, int y) => (byte)((Info[y / CLUSTER_SIZE, x / CLUSTER_SIZE] >> (layer * 4)) & 0xF);
     /// <summary>Whether the cluster is visible for the given layer (info bits 16-19).</summary>
-    public bool GetClusterVisibility(int layer, int x, int y)
-        => (Info[y / CLUSTER_SIZE, x / CLUSTER_SIZE] & (1u << (16 + layer))) != 0;
+    public bool GetClusterVisibility(int layer, int x, int y) => (Info[y / CLUSTER_SIZE, x / CLUSTER_SIZE] & (1u << (16 + layer))) != 0;
     /// <summary>Cluster owner team (info bits 20-23).</summary>
-    public byte GetClusterOwnerTeam(int x, int y)
-        => (byte)((Info[y / CLUSTER_SIZE, x / CLUSTER_SIZE] >> 20) & 0xF);
+    public byte GetClusterOwnerTeam(int x, int y) => (byte)((Info[y / CLUSTER_SIZE, x / CLUSTER_SIZE] >> 20) & 0xF);
     /// <summary>Cluster build type (info bits 24-25).</summary>
-    public byte GetClusterBuildType(int x, int y)
-        => (byte)((Info[y / CLUSTER_SIZE, x / CLUSTER_SIZE] >> 24) & 0x3);
+    public byte GetClusterBuildType(int x, int y) => (byte)((Info[y / CLUSTER_SIZE, x / CLUSTER_SIZE] >> 24) & 0x3);
 
     // TER v6+ layer config byte layout: MMRRRTTT
     //   MM  (bits 7-6): UV mode (0-3)
@@ -415,17 +426,13 @@ public abstract class TerFileBase
     //   TTT (bits 2-0): scale / feature (0-7)
 
     /// <summary>UV mode (0-3) for the given layer (v6+).</summary>
-    public int GetTileUVMode(int layer, int x, int y)
-        => (LayerConfig[layer][y / CLUSTER_SIZE, x / CLUSTER_SIZE] >> 6) & 0x3;
+    public int GetTileUVMode(int layer, int x, int y) => (LayerConfig[layer][y / CLUSTER_SIZE, x / CLUSTER_SIZE] >> 6) & 0x3;
     /// <summary>Flip flag (0/1) for the given layer (v6+).</summary>
-    public int GetTileFlip(int layer, int x, int y)
-        => (LayerConfig[layer][y / CLUSTER_SIZE, x / CLUSTER_SIZE] >> 5) & 0x1;
+    public int GetTileFlip(int layer, int x, int y) => (LayerConfig[layer][y / CLUSTER_SIZE, x / CLUSTER_SIZE] >> 5) & 0x1;
     /// <summary>Rotation in 90-degree steps (0-3) for the given layer (v6+).</summary>
-    public int GetTileRotation(int layer, int x, int y)
-        => (LayerConfig[layer][y / CLUSTER_SIZE, x / CLUSTER_SIZE] >> 3) & 0x3;
+    public int GetTileRotation(int layer, int x, int y) => (LayerConfig[layer][y / CLUSTER_SIZE, x / CLUSTER_SIZE] >> 3) & 0x3;
     /// <summary>Scale / feature (0-7) for the given layer (v6+).</summary>
-    public int GetTileScale(int layer, int x, int y)
-        => LayerConfig[layer][y / CLUSTER_SIZE, x / CLUSTER_SIZE] & 0x7;
+    public int GetTileScale(int layer, int x, int y) => LayerConfig[layer][y / CLUSTER_SIZE, x / CLUSTER_SIZE] & 0x7;
 
     #endregion Accessors
 }
