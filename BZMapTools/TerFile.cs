@@ -1,4 +1,5 @@
 ﻿using System;
+using System.IO;
 
 namespace Bz2TerFile;
 
@@ -15,8 +16,27 @@ public enum CellType : byte
     Sloped = 0x10
 }
 
+/// <summary>
+/// Common base for Battlezone TER files (BZ2 v0-3 and BZCC v4+). Reading is stream-
+/// based: any Stream may be supplied and the reader does not dispose it (the caller
+/// owns its lifetime). The header (magic, version, grid bounds) is always read as
+/// plain bytes; under the draft compression scheme the high bit of the version field
+/// marks that the cluster stream which follows is a self-describing compressed
+/// container rather than raw cluster bytes.
+/// </summary>
 public abstract class TerFileBase
 {
+    /// <summary>Number of tile/texture layers (0-3).</summary>
+    public const int TILE_LAYERS = 4;
+
+    /// <summary>
+    /// Draft compression marker: the high bit of the version field. When set, the
+    /// cluster data following the uncompressed header is a self-describing compressed
+    /// container (with its own header) instead of raw cluster bytes. See
+    /// <see cref="OpenClusterStream"/>.
+    /// </summary>
+    private const uint CompressionFlag = 0x80000000u;
+
     #region Properties
     public abstract int CLUSTER_SIZE { get; }
     public UInt32 Version { get; protected set; }
@@ -34,6 +54,12 @@ public abstract class TerFileBase
     public byte[,] TextureLayer1 { get; protected set; }
     public byte[,] TextureLayer2 { get; protected set; }
     public byte[,] TextureLayer3 { get; protected set; }
+
+    /// <summary>
+    /// TER v6+ per-layer tile transform settings (one byte per layer: UV mode, flip,
+    /// rotation, scale). Populated for version 6 and above; zeroed otherwise.
+    /// </summary>
+    public byte[][,] LayerConfig { get; protected set; }
 
     #endregion Properties
 
@@ -58,43 +84,114 @@ public abstract class TerFileBase
         TextureLayer1 = new byte[Height / CLUSTER_SIZE, Width / CLUSTER_SIZE];
         TextureLayer2 = new byte[Height / CLUSTER_SIZE, Width / CLUSTER_SIZE];
         TextureLayer3 = new byte[Height / CLUSTER_SIZE, Width / CLUSTER_SIZE];
+        LayerConfig = new byte[4][,]
+        {
+            new byte[Height / CLUSTER_SIZE, Width / CLUSTER_SIZE],
+            new byte[Height / CLUSTER_SIZE, Width / CLUSTER_SIZE],
+            new byte[Height / CLUSTER_SIZE, Width / CLUSTER_SIZE],
+            new byte[Height / CLUSTER_SIZE, Width / CLUSTER_SIZE]
+        };
     }
 
     #region Read Methods
-    public static TerFileBase Read(string filePath)//, bool lazy = false)
+    /// <summary>Reads a TER file from disk.</summary>
+    public static TerFileBase Read(string filePath)
     {
-        return Read(File.OpenRead(filePath));//, lazy);
+        using var stream = File.OpenRead(filePath);
+        return Read(stream);
     }
-    public static TerFileBase Read(byte[] data)//, bool lazy = false)
+    /// <summary>Reads a TER file from a byte array.</summary>
+    public static TerFileBase Read(byte[] data)
     {
-        return Read(new MemoryStream(data));//, lazy);
+        using var stream = new MemoryStream(data, writable: false);
+        return Read(stream);
     }
-    public static TerFileBase Read(Stream stream)//, bool lazy = false)
+    /// <summary>
+    /// Reads a TER file from an arbitrary Stream. The stream is treated purely as a
+    /// byte source and is NOT disposed by this method (the caller owns its lifetime).
+    /// The header is read as plain bytes; when the version's draft compression flag is
+    /// set the cluster stream is expected to be a self-describing compressed container
+    /// (see <see cref="OpenClusterStream"/>).
+    /// </summary>
+    public static TerFileBase Read(Stream stream)
     {
-        // TODO lazy not implemented
+        if (stream == null) throw new ArgumentNullException(nameof(stream));
 
-        using var reader = new BinaryReader(stream);
-        if (reader.ReadUInt32() != 0x52524554u) // 'TERR'
-            throw new InvalidDataException("Unknown TER file format.");
-
-        UInt32 version = reader.ReadUInt32();
-        Int16 gridMinX = reader.ReadInt16();
-        Int16 gridMinZ = reader.ReadInt16();
-        Int16 gridMaxX = reader.ReadInt16();
-        Int16 gridMaxZ = reader.ReadInt16();
-
-        TerFileBase ter;
-        if (version < 4)
+        // The header (magic, version, grid bounds) is always uncompressed.
+        UInt32 version;
+        bool compressed;
+        Int16 gridMinX, gridMinZ, gridMaxX, gridMaxZ;
+        using (var headerReader = NewReader(stream))
         {
-            ter = new BZ2TerFile(version, gridMinX, gridMinZ, gridMaxX, gridMaxZ);
-        }
-        else
-        {
-            ter = new BZCCTerFile(version, gridMinX, gridMinZ, gridMaxX, gridMaxZ);
-        }
-        ter.ReadData(reader);
+            if (headerReader.ReadUInt32() != 0x52524554u) // 'TERR'
+                throw new InvalidDataException("Unknown TER file format (missing 'TERR' magic number).");
 
+            UInt32 rawVersion = headerReader.ReadUInt32();
+            compressed = (rawVersion & CompressionFlag) != 0;
+            version = rawVersion & ~CompressionFlag;
+            if (version > 6)
+                throw new NotSupportedException($"TER version {version} is not supported (supported: 1-6).");
+
+            gridMinX = headerReader.ReadInt16();
+            gridMinZ = headerReader.ReadInt16();
+            gridMaxX = headerReader.ReadInt16();
+            gridMaxZ = headerReader.ReadInt16();
+        }
+
+        // Everything after the header is the cluster stream. OpenClusterStream returns
+        // the stream to read the clusters from (the raw stream, or a decompression
+        // wrapper if the draft compression flag is set) and owns any wrapper created.
+        using ClusterStreamSource cluster = OpenClusterStream(stream, compressed);
+        using var bodyReader = NewReader(cluster.Body);
+
+        TerFileBase ter = version < 4
+            ? new BZ2TerFile(version, gridMinX, gridMinZ, gridMaxX, gridMaxZ)
+            : new BZCCTerFile(version, gridMinX, gridMinZ, gridMaxX, gridMaxZ);
+
+        ter.ReadData(bodyReader);
         return ter;
+    }
+
+    private static BinaryReader NewReader(Stream stream)
+        => new(stream, System.Text.Encoding.UTF8, leaveOpen: true);
+
+    /// <summary>
+    /// Holds the stream that carries the cluster data together with any wrapper this
+    /// reader created and therefore owns (and must dispose). For uncompressed files
+    /// <see cref="Body"/> is the caller's stream and nothing is owned.
+    /// </summary>
+    private sealed class ClusterStreamSource : IDisposable
+    {
+        public ClusterStreamSource(Stream body, Stream? ownedWrapper)
+        {
+            Body = body;
+            _owned = ownedWrapper;
+        }
+        public Stream Body { get; }
+        private readonly Stream? _owned;
+        public void Dispose() => _owned?.Dispose();
+    }
+
+    /// <summary>
+    /// Returns the stream to read the cluster data from, positioned at the first
+    /// cluster byte. Uncompressed files read straight from <paramref name="source"/>.
+    /// Under the draft compression scheme (the version compression flag is set) the
+    /// remaining bytes are a self-describing compressed container, so the matching
+    /// decompression stream is wrapped here and selected from the container's header.
+    /// </summary>
+    private static ClusterStreamSource OpenClusterStream(Stream source, bool compressed)
+    {
+        if (!compressed)
+            return new ClusterStreamSource(source, ownedWrapper: null);
+
+        // DRAFT compression scheme -- not finalized, so no codec is implemented yet.
+        // In practice this would sniff the container's leading bytes and wrap
+        // `source` in the matching decompressor, e.g.:
+        //   var gz = new System.IO.Compression.GZipStream(source, CompressionMode.Decompress);
+        //   return new ClusterStreamSource(gz, gz);
+        throw new NotSupportedException(
+            "This TER uses the (draft) compressed cluster format (the version compression flag is set), " +
+            "but no compression codec has been implemented yet. See OpenClusterStream().");
     }
     protected void ReadData(BinaryReader reader)
     {
@@ -102,17 +199,19 @@ public abstract class TerFileBase
         {
             for (int x = 0; x < Width; x += CLUSTER_SIZE)
             {
-                ReadClusterTruncateFlags(reader, out bool haveHeight, out bool haveColor, out bool haveAlpha1, out bool haveAlpha2, out bool haveAlpha3, out bool haveCell);
-                ReadClusterHeights(reader, x, y, !haveHeight);
-                ReadClusterNormals(reader, x, y); // Not in version 4+
-                ReadClusterColors(reader, x, y, !haveColor);
-                ReadClusterAlpha(reader, x, y, 0, !haveAlpha1);
-                ReadClusterAlpha(reader, x, y, 1, !haveAlpha1);
-                ReadClusterAlpha(reader, x, y, 2, !haveAlpha2);
-                ReadClusterAlpha(reader, x, y, 3, !haveAlpha3);
-                ReadClusterTile(reader, x, y);
-                ReadClusterCell(reader, x, y, !haveCell);
-                ReadClusterInfo(reader, x, y);
+                /* 0 1 2 3 4 5 6 */ // E - Extra, F - Extra Extra, X - Present, A/B - Alternates
+                /*           X X */ ReadClusterTruncateFlags(reader, out bool haveHeight, out bool haveColor, out bool haveAlpha1, out bool haveAlpha2, out bool haveAlpha3, out bool haveCell);
+                /* E E E A A B B */ ReadClusterHeights(reader, x, y, !haveHeight);
+                /* E E E X X     */ ReadClusterNormals(reader, x, y);
+                /* E E E X X X X */ ReadClusterColors(reader, x, y, !haveColor);
+                /* E E E         */ ReadClusterAlpha(reader, x, y, 0, !haveAlpha1);
+                /* E E E X X X X */ ReadClusterAlpha(reader, x, y, 1, !haveAlpha1);
+                /* E E E X X X X */ ReadClusterAlpha(reader, x, y, 2, !haveAlpha2);
+                /* E E E X X X X */ ReadClusterAlpha(reader, x, y, 3, !haveAlpha3);
+                /* X X X         */ ReadClusterTile(reader, x, y);
+                /* E F F X X X X */ ReadClusterCell(reader, x, y, !haveCell);
+                /*       X X X X */ ReadClusterInfo(reader, x, y);
+                /*             X */ ReadClusterLayerConfig(reader, x, y);
                 if (Version < 3) reader.ReadBytes(25); // determine what these are for as they're not used in any release version
                 if (Version == 2) reader.ReadByte(); // determine what these are for as they're not used in any release version
             }
@@ -278,7 +377,57 @@ public abstract class TerFileBase
         TextureLayer2[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = (byte)((value >> 8) & 0xF);
         TextureLayer3[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = (byte)((value >> 12) & 0xF);
     }
+    protected void ReadClusterLayerConfig(BinaryReader reader, int x, int y)
+    {
+        if (Version < 6) return; // only present in TER v6+
+        for (int layer = 0; layer < TILE_LAYERS; layer++)
+        {
+            byte value = reader.ReadByte();
+            LayerConfig[layer][y / CLUSTER_SIZE, x / CLUSTER_SIZE] = value;
+        }
+    }
     #endregion Read Methods
+
+    #region Accessors
+    // Per-cluster info word layout (as documented by BZ2TerrainEditor):
+    //   bits  0- 3: tile index layer 0     bits 4-7:   tile index layer 1
+    //   bits  8-11: tile index layer 2     bits 12-15: tile index layer 3
+    //   bits 16-19: cluster visibility     (one bit per layer)
+    //   bits 20-23: cluster owner team     bits 24-25: cluster build type
+    // x, y are vertex (grid) coordinates; the containing cluster is selected internally.
+
+    /// <summary>Tile index (0-15) for the given layer.</summary>
+    public byte GetTextureLayer(int layer, int x, int y)
+        => (byte)((Info[y / CLUSTER_SIZE, x / CLUSTER_SIZE] >> (layer * 4)) & 0xF);
+    /// <summary>Whether the cluster is visible for the given layer (info bits 16-19).</summary>
+    public bool GetClusterVisibility(int layer, int x, int y)
+        => (Info[y / CLUSTER_SIZE, x / CLUSTER_SIZE] & (1u << (16 + layer))) != 0;
+    /// <summary>Cluster owner team (info bits 20-23).</summary>
+    public byte GetClusterOwnerTeam(int x, int y)
+        => (byte)((Info[y / CLUSTER_SIZE, x / CLUSTER_SIZE] >> 20) & 0xF);
+    /// <summary>Cluster build type (info bits 24-25).</summary>
+    public byte GetClusterBuildType(int x, int y)
+        => (byte)((Info[y / CLUSTER_SIZE, x / CLUSTER_SIZE] >> 24) & 0x3);
+
+    // TER v6+ layer config byte layout: MMRRRTTT
+    //   MM  (bits 7-6): UV mode (0-3)
+    //   RRR (bits 5-3): transform -- bit 5 flip, bits 4-3 rotation (0-3 -> 0/90/180/270 deg)
+    //   TTT (bits 2-0): scale / feature (0-7)
+
+    /// <summary>UV mode (0-3) for the given layer (v6+).</summary>
+    public int GetTileUVMode(int layer, int x, int y)
+        => (LayerConfig[layer][y / CLUSTER_SIZE, x / CLUSTER_SIZE] >> 6) & 0x3;
+    /// <summary>Flip flag (0/1) for the given layer (v6+).</summary>
+    public int GetTileFlip(int layer, int x, int y)
+        => (LayerConfig[layer][y / CLUSTER_SIZE, x / CLUSTER_SIZE] >> 5) & 0x1;
+    /// <summary>Rotation in 90-degree steps (0-3) for the given layer (v6+).</summary>
+    public int GetTileRotation(int layer, int x, int y)
+        => (LayerConfig[layer][y / CLUSTER_SIZE, x / CLUSTER_SIZE] >> 3) & 0x3;
+    /// <summary>Scale / feature (0-7) for the given layer (v6+).</summary>
+    public int GetTileScale(int layer, int x, int y)
+        => LayerConfig[layer][y / CLUSTER_SIZE, x / CLUSTER_SIZE] & 0x7;
+
+    #endregion Accessors
 }
 
 public class BZ2TerFile : TerFileBase
