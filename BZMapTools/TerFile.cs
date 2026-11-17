@@ -51,7 +51,7 @@ public abstract class TerFileBase
     public CellType[,] Cell { get; protected set; }
 
     /// <summary>
-    /// Cluster info.
+    /// Per-cluster info word (source of truth for the tile/texture data).
     /// Bits 0-3:   Tile index for layer 0.
     /// Bits 4-7:   Tile index for layer 1.
     /// Bits 8-11:  Tile index for layer 2.
@@ -62,12 +62,13 @@ public abstract class TerFileBase
     /// Bit 19:     Cluster Visibility for layer 3.
     /// Bits 20-23: Cluster owner team.
     /// Bits 24-25: Cluster build type.
+    ///
+    /// The per-layer tile indices are stored here rather than in separate
+    /// per-layer arrays: use <see cref="GetTextureLayer"/> /
+    /// <see cref="GetTextureLayerMap"/> to read them, and
+    /// <see cref="SetTextureLayer"/> to write them.
     /// </summary>
     public UInt32[,] Info { get; protected set; }
-    public byte[,] TextureLayer0 { get; protected set; }
-    public byte[,] TextureLayer1 { get; protected set; }
-    public byte[,] TextureLayer2 { get; protected set; }
-    public byte[,] TextureLayer3 { get; protected set; }
 
     /// <summary>
     /// TER v6+ per-layer tile transform settings (one byte per layer: UV mode, flip,
@@ -94,10 +95,6 @@ public abstract class TerFileBase
         };
         Cell = new CellType[Height, Width];
         Info = new UInt32[Height / CLUSTER_SIZE, Width / CLUSTER_SIZE];
-        TextureLayer0 = new byte[Height / CLUSTER_SIZE, Width / CLUSTER_SIZE];
-        TextureLayer1 = new byte[Height / CLUSTER_SIZE, Width / CLUSTER_SIZE];
-        TextureLayer2 = new byte[Height / CLUSTER_SIZE, Width / CLUSTER_SIZE];
-        TextureLayer3 = new byte[Height / CLUSTER_SIZE, Width / CLUSTER_SIZE];
         LayerConfig = new byte[4][,]
         {
             new byte[Height / CLUSTER_SIZE, Width / CLUSTER_SIZE],
@@ -333,10 +330,6 @@ public abstract class TerFileBase
                                                            | ((t1 & 0xF) <<  4)
                                                            | ((t2 & 0xF) <<  8)
                                                            | ((t3 & 0xF) << 12));
-        TextureLayer0[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = (byte)(t0 & 0xF);
-        TextureLayer1[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = (byte)(t1 & 0xF);
-        TextureLayer2[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = (byte)(t2 & 0xF);
-        TextureLayer3[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = (byte)(t3 & 0xF);
     }
     protected void ReadClusterCell(BinaryReader reader, int x, int y, bool compressed)
     {
@@ -387,10 +380,6 @@ public abstract class TerFileBase
 
         UInt32 value = reader.ReadUInt32();
         Info[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = value;
-        TextureLayer0[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = (byte)((value >>  0) & 0xF);
-        TextureLayer1[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = (byte)((value >>  4) & 0xF);
-        TextureLayer2[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = (byte)((value >>  8) & 0xF);
-        TextureLayer3[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = (byte)((value >> 12) & 0xF);
     }
     protected void ReadClusterLayerConfig(BinaryReader reader, int x, int y)
     {
@@ -419,6 +408,60 @@ public abstract class TerFileBase
     public byte GetClusterOwnerTeam(int x, int y) => (byte)((Info[y / CLUSTER_SIZE, x / CLUSTER_SIZE] >> 20) & 0xF);
     /// <summary>Cluster build type (info bits 24-25).</summary>
     public byte GetClusterBuildType(int x, int y) => (byte)((Info[y / CLUSTER_SIZE, x / CLUSTER_SIZE] >> 24) & 0x3);
+
+    /// <summary>
+    /// Unpacks the full per-cluster tile-index grid for <paramref name="layer"/> from
+    /// <see cref="Info"/> into a fresh 2D array (indexed [row, col] in cluster space).
+    /// This is the array-form view of the per-cell <see cref="GetTextureLayer"/> accessor,
+    /// for callers that want to map the underlying layer as a grid rather than read cell
+    /// by cell.
+    /// </summary>
+    public byte[,] GetTextureLayerMap(int layer)
+    {
+        int rows = Height / CLUSTER_SIZE;
+        int cols = Width / CLUSTER_SIZE;
+        byte[,] map = new byte[rows, cols];
+        for (int cy = 0; cy < rows; cy++)
+            for (int cx = 0; cx < cols; cx++)
+                map[cy, cx] = GetTextureLayer(layer, cx * CLUSTER_SIZE, cy * CLUSTER_SIZE);
+        return map;
+    }
+    /// <summary>Writes a tile index (0-15) for the given layer into the cluster's info word.</summary>
+    public void SetTextureLayer(int layer, int x, int y, byte tile)
+    {
+        int cy = y / CLUSTER_SIZE, cx = x / CLUSTER_SIZE;
+        uint word = Info[cy, cx];
+        word &= ~(0xFu << (layer * 4));
+        word |= ((uint)tile & 0xFu) << (layer * 4);
+        Info[cy, cx] = word;
+    }
+    /// <summary>Sets or clears the cluster visibility flag for the given layer (info bits 16-19).</summary>
+    public void SetClusterVisibility(int layer, int x, int y, bool visible)
+    {
+        int cy = y / CLUSTER_SIZE, cx = x / CLUSTER_SIZE;
+        uint word = Info[cy, cx];
+        uint mask = 1u << (16 + layer);
+        word = visible ? (word | mask) : (word & ~mask);
+        Info[cy, cx] = word;
+    }
+    /// <summary>Sets the cluster owner team (info bits 20-23).</summary>
+    public void SetClusterOwnerTeam(int x, int y, byte team)
+    {
+        int cy = y / CLUSTER_SIZE, cx = x / CLUSTER_SIZE;
+        uint word = Info[cy, cx];
+        word &= ~(0xFu << 20);
+        word |= ((uint)team & 0xFu) << 20;
+        Info[cy, cx] = word;
+    }
+    /// <summary>Sets the cluster build type (info bits 24-25).</summary>
+    public void SetClusterBuildType(int x, int y, byte type)
+    {
+        int cy = y / CLUSTER_SIZE, cx = x / CLUSTER_SIZE;
+        uint word = Info[cy, cx];
+        word &= ~(0x3u << 24);
+        word |= ((uint)type & 0x3u) << 24;
+        Info[cy, cx] = word;
+    }
 
     // TER v6+ layer config byte layout: MMRRRTTT
     //   MM  (bits 7-6): UV mode (0-3)
