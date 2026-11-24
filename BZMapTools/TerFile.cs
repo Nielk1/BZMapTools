@@ -134,19 +134,41 @@ public abstract class TerFileBase
         Int16 gridMinX, gridMinZ, gridMaxX, gridMaxZ;
         using (var headerReader = NewReader(stream))
         {
-            if (headerReader.ReadUInt32() != 0x52524554u) // 'TERR'
-                throw new InvalidDataException("Unknown TER file format (missing 'TERR' magic number).");
+            if (headerReader.ReadUInt32() == 0x52524554u) // 'TERR'
+            {
+                UInt32 rawVersion = headerReader.ReadUInt32();
+                compressed = (rawVersion & CompressionFlag) != 0;
+                version = rawVersion & ~CompressionFlag;
+                if (version > 6)
+                    throw new NotSupportedException($"TER version {version} is not supported (supported: 0-6).");
 
-            UInt32 rawVersion = headerReader.ReadUInt32();
-            compressed = (rawVersion & CompressionFlag) != 0;
-            version = rawVersion & ~CompressionFlag;
-            if (version > 6)
-                throw new NotSupportedException($"TER version {version} is not supported (supported: 1-6).");
-
-            gridMinX = headerReader.ReadInt16();
-            gridMinZ = headerReader.ReadInt16();
-            gridMaxX = headerReader.ReadInt16();
-            gridMaxZ = headerReader.ReadInt16();
+                gridMinX = headerReader.ReadInt16();
+                gridMinZ = headerReader.ReadInt16();
+                gridMaxX = headerReader.ReadInt16();
+                gridMaxZ = headerReader.ReadInt16();
+            }
+            else
+            {
+                // Version 0 TER files have no header at all: no magic, no version,
+                // no grid bounds. The BZ2 engine treats a missing 'TERR' magic as
+                // version 0 and takes the map size from the mission data, so here
+                // the grid is derived from the file length instead: each v0
+                // cluster is 254 bytes (5x5 heights [50] + 5x5 normals [25] +
+                // 5x5 colors [75] + 4 x 5x5 alphas [100] + 4 tile bytes [4]).
+                stream.Seek(0, SeekOrigin.Begin);
+                const int v0ClusterBytes = 254;
+                long clustersPerSide = (long)Math.Sqrt(stream.Length / v0ClusterBytes);
+                if (clustersPerSide < 1)
+                    throw new InvalidDataException(
+                        "Unknown TER file format (missing 'TERR' magic number and the file is not a valid version 0 map).");
+                Int16 grid = (Int16)(clustersPerSide * 4); // v0-3 use 4x4 clusters
+                gridMinX = (Int16)(-grid / 2);
+                gridMinZ = (Int16)(-grid / 2);
+                gridMaxX = (Int16)(grid / 2);
+                gridMaxZ = (Int16)(grid / 2);
+                version = 0;
+                compressed = false;
+            }
         }
 
         // Everything after the header is the cluster stream. OpenClusterStream returns
@@ -335,8 +357,17 @@ public abstract class TerFileBase
     {
         if (Version < 3)
         {
+            // v0 has no cell data at all; v1/v2 store an expanded 5x5 cell block
             if (Version > 0)
-                reader.BaseStream.Seek((CLUSTER_SIZE + 1) * (CLUSTER_SIZE + 1), SeekOrigin.Current); // Skip "cluster cell values"
+            {
+                for (int cy = 0; cy < CLUSTER_SIZE; cy++)
+                {
+                    for (int cx = 0; cx < CLUSTER_SIZE; cx++)
+                        Cell[y + cy, x + cx] = (CellType)reader.ReadByte();
+                    reader.BaseStream.Seek(1, SeekOrigin.Current); // 5th vertex (from next cluster)
+                }
+                reader.BaseStream.Seek(5, SeekOrigin.Current); // 5th row (from next cluster)
+            }
             if (Version > 1)
                 reader.BaseStream.Seek(1, SeekOrigin.Current); // Skip "cluster build value"
             return;
@@ -373,10 +404,8 @@ public abstract class TerFileBase
     protected void ReadClusterInfo(BinaryReader reader, int x, int y)
     {
         if (Version < 3)
-        {
             // cluster info is stored entirely differently in version 0-2 and is actually before the cell data
             return;
-        }
 
         UInt32 value = reader.ReadUInt32();
         Info[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = value;
@@ -394,10 +423,14 @@ public abstract class TerFileBase
 
     #region Accessors
     // Per-cluster info word layout (as documented by BZ2TerrainEditor):
-    //   bits  0- 3: tile index layer 0     bits 4-7:   tile index layer 1
-    //   bits  8-11: tile index layer 2     bits 12-15: tile index layer 3
-    //   bits 16-19: cluster visibility     (one bit per layer)
-    //   bits 20-23: cluster owner team     bits 24-25: cluster build type
+    //   bits  0- 3: tile index layer 0
+    //   bits  4- 7: tile index layer 1
+    //   bits  8-11: tile index layer 2
+    //   bits 12-15: tile index layer 3
+    //   bits 16-19: cluster visibility
+    //   bits 20-23: cluster owner team
+    //   bits 24-25: cluster build type
+    //   bits 26-31: unused by game, likely vestigial data
     // x, y are vertex (grid) coordinates; the containing cluster is selected internally.
 
     /// <summary>Tile index (0-15) for the given layer.</summary>
