@@ -3,33 +3,30 @@ using System;
 namespace Bz2TerFile;
 
 /// <summary>
-/// Terrain math utilities ported from the Battlezone II source
-/// (F:\BattlezoneSource\Battlezone2\Source\terrain). They reproduce the two pieces of
-/// terrain handling the game does when it loads an older TER into its BZCC (16x16)
-/// in-memory format:
+/// Terrain math utilities ported from the Battlezone II engine. They reproduce the two
+/// pieces of terrain handling the game does when it loads an older TER into its BZCC
+/// (16x16) in-memory format:
 ///
-///   * <see cref="UpsampleCluster"/>  - port of <c>MapCluster::Upsample</c>
-///     (MapCluster.cpp:1880): a polyphase decimated kernel convolution that turns a
-///     srcClusterSize (4 or 8) grid into a 16x16 grid.
-///   * <see cref="GenerateNormal"/>   - port of <c>TerrainClass::GetTerrainNormal</c>
-///     (terrain.cpp:2285): the six-neighbor triangle-normal average the renderer uses
-///     for BZCC (which stores no normals at all).
+///   * <see cref="UpsampleCluster"/>  - a polyphase decimated kernel convolution that
+///     turns a srcClusterSize (4 or 8) grid into a 16x16 grid.
+///   * <see cref="GenerateNormal"/>   - the six-neighbor triangle-normal average the
+///     renderer uses for BZCC (which stores no normals at all).
 ///
-/// Note: the game SKIPS the stored BZ2 byte-normal entirely (MapCluster.cpp:1660) and
-/// always regenerates normals from the height field via GenerateNormal.
+/// Note: the game SKIPS the stored BZ2 byte-normal entirely and always regenerates
+/// normals from the height field via GenerateNormal.
 /// </summary>
 public static class TerrainMath
 {
-    /// <summary>Upsampling kernel selection, mirroring the game's <c>s_UpsampleMode</c>.</summary>
+    /// <summary>Upsampling kernel selection (mirrors the game's upsample-mode setting).</summary>
     public enum UpsampleMode
     {
-        /// <summary>Windowed 1/(1+(x/r)^2n), r=0.75, n=2. The game's default (mode 1).</summary>
+        /// <summary>Windowed 1/(1+(x/r)^2n), r=0.75, n=2. The game's default mode.</summary>
         Smooth,
-        /// <summary>Piecewise-linear "tesselate" kernel. Forced in multiplayer for determinism (mode 0).</summary>
+        /// <summary>Piecewise-linear "tesselate" kernel. Forced in multiplayer for determinism.</summary>
         Tesselate
     }
 
-    #region Upsample kernels (ported verbatim from terrain.cpp)
+    #region Upsample kernels (ported from the game engine)
 
     // Tesselate, 7x7, center 3  (srcClusterSize == 4)
     private static readonly float[] TesselateKernel4 =
@@ -95,8 +92,7 @@ public static class TerrainMath
 
     /// <summary>
     /// Returns the kernel (data, size, center) for the requested mode and source cluster
-    /// size. Mirrors the game's switch on <c>s_UpsampleMode</c> and <c>srcClusterSize</c>
-    /// (terrain.cpp:1555-1621).
+    /// size, mirroring the game's selection by upsample mode and source cluster size.
     /// </summary>
     public static (float[] data, int size, int center) GetKernel(UpsampleMode mode, int srcClusterSize)
     {
@@ -118,15 +114,14 @@ public static class TerrainMath
     }
 
     /// <summary>
-    /// Port of <c>MapCluster::Upsample</c> (MapCluster.cpp:1880). Upsamples a single
-    /// destination cluster of <c>dstClusterSize x dstClusterSize</c> from a 3x3
-    /// neighborhood of <paramref name="srcClusterSize"/>-wide source clusters.
+    /// Upsamples a single destination cluster of <c>dstClusterSize x dstClusterSize</c>
+    /// from a 3x3 neighborhood of <paramref name="srcClusterSize"/>-wide source clusters.
     ///
     /// <paramref name="src"/> must be a row-major array of
     /// <c>(3*srcClusterSize) x (3*srcClusterSize)</c> samples (the 3x3 region the game
-    /// collects into <c>tmpHeight</c>). <paramref name="dst"/> must have
+    /// gathers around the target cluster). <paramref name="dst"/> must have
     /// <c>dstClusterSize * dstClusterSize</c> slots. Result values are in the same units as
-    /// <paramref name="src"/> (the game separately multiplies heights by HEIGHT_GRANULARITY).
+    /// <paramref name="src"/> (the game separately scales heights to its world units).
     /// </summary>
     public static void UpsampleCluster(
         ReadOnlySpan<float> src, int srcClusterSize, int dstClusterSize,
@@ -185,11 +180,10 @@ public static class TerrainMath
     }
 
     /// <summary>
-    /// Port of <c>TerrainClass::GetTerrainNormal</c> (terrain.cpp:2285). Computes the
-    /// vertex normal at <c>(x, z)</c> from the six immediate neighbors (the game's exact
-    /// six-triangle average). <paramref name="gridsPerMeter"/> converts a height delta to
-    /// the "grid units" the game uses (0.5 for the BZCC 16-wide grid where METERS_PER_GRID=2).
-    /// Out-of-range neighbors are clamped to the edge, matching the editor's existing port.
+    /// Computes the vertex normal at <c>(x, z)</c> from the six immediate neighbors (the
+    /// game's exact six-triangle average). <paramref name="gridsPerMeter"/> converts a
+    /// height delta to the grid units the game uses (0.5 for the BZCC 16-wide grid).
+    /// Out-of-range neighbors are clamped to the edge.
     /// </summary>
     public static Normal GenerateNormal(
         Func<int, int, float> heightAt, int width, int height,

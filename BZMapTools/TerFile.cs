@@ -19,8 +19,9 @@ public enum CellType : byte
 /// <summary>
 /// Common base for Battlezone TER files (BZ2 v0-3 and BZCC v4+). Reading is stream-
 /// based: any Stream may be supplied and the reader does not dispose it (the caller
-/// owns its lifetime). The header (magic, version, grid bounds) is always read as
-/// plain bytes; under the draft compression scheme the high bit of the version field
+/// owns its lifetime). The header (magic, version, grid bounds) is always plain
+/// bytes when present (version 0 files have no header at all, so the grid is
+/// derived from the file length); under the draft compression scheme the high bit of the version field
 /// marks that the cluster stream which follows is a self-describing compressed
 /// container rather than raw cluster bytes.
 /// </summary>
@@ -120,9 +121,10 @@ public abstract class TerFileBase
     /// <summary>
     /// Reads a TER file from an arbitrary Stream. The stream is treated purely as a
     /// byte source and is NOT disposed by this method (the caller owns its lifetime).
-    /// The header is read as plain bytes; when the version's draft compression flag is
-    /// set the cluster stream is expected to be a self-describing compressed container
-    /// (see <see cref="OpenClusterStream"/>).
+    /// The header (magic, version, grid bounds) is plain bytes when present; version
+    /// 0 files have no header, in which case the grid is derived from the file length.
+    /// When the version's draft compression flag is set the cluster stream is expected
+    /// to be a self-describing compressed container (see <see cref="OpenClusterStream"/>).
     /// </summary>
     public static TerFileBase Read(Stream stream)
     {
@@ -358,6 +360,7 @@ public abstract class TerFileBase
         if (Version < 3)
         {
             // v0 has no cell data at all; v1/v2 store an expanded 5x5 cell block
+            // (the 5th row/column are shared with the neighbouring cluster)
             if (Version > 0)
             {
                 for (int cy = 0; cy < CLUSTER_SIZE; cy++)
@@ -583,7 +586,7 @@ public abstract class TerFileBase
             return;
         }
         if (Version < 3)
-            WriteExpandedRGB(writer, (cx, cy) => ColorMap[y + cy, x + cx]);
+            WriteExpandedRGB(writer, x, y, (gx, gy) => ColorMap[Math.Min(gy, Height - 1), Math.Min(gx, Width - 1)]);
         else if (Version < 4)
             WriteRawRGB(writer, (cx, cy) => ColorMap[y + cy, x + cx]);
         else
@@ -614,7 +617,7 @@ public abstract class TerFileBase
             return;
         }
         if (Version < 3)
-            WriteExpandedB(writer, (cx, cy) => map[y + cy, x + cx]);
+            WriteExpandedB(writer, x, y, (gx, gy) => map[Math.Min(gy, Height - 1), Math.Min(gx, Width - 1)]);
         else if (Version < 4)
             WriteRawB(writer, (cx, cy) => map[y + cy, x + cx]);
         else
@@ -641,7 +644,7 @@ public abstract class TerFileBase
         if (Version < 3)
         {
             if (Version > 0)
-                WriteExpandedB(writer, (cx, cy) => (byte)Cell[y + cy, x + cx]);
+                WriteExpandedB(writer, x, y, (gx, gy) => (byte)Cell[Math.Min(gy, Height - 1), Math.Min(gx, Width - 1)]);
             // v0 has no cell data at all
             return;
         }
@@ -676,12 +679,16 @@ public abstract class TerFileBase
     }
 
     // Block-writing helpers (instance methods so they use the concrete CLUSTER_SIZE).
-    protected void WriteExpanded(BinaryWriter w, Func<int, int, short> getter)
-    { for (int cy = 0; cy < CLUSTER_SIZE + 1; cy++) for (int cx = 0; cx < CLUSTER_SIZE + 1; cx++) w.Write(getter(Math.Min(cx, CLUSTER_SIZE - 1), Math.Min(cy, CLUSTER_SIZE - 1))); }
-    protected void WriteExpandedB(BinaryWriter w, Func<int, int, byte> getter)
-    { for (int cy = 0; cy < CLUSTER_SIZE + 1; cy++) for (int cx = 0; cx < CLUSTER_SIZE + 1; cx++) w.Write(getter(Math.Min(cx, CLUSTER_SIZE - 1), Math.Min(cy, CLUSTER_SIZE - 1))); }
-    protected void WriteExpandedRGB(BinaryWriter w, Func<int, int, Color24> getter)
-    { for (int cy = 0; cy < CLUSTER_SIZE + 1; cy++) for (int cx = 0; cx < CLUSTER_SIZE + 1; cx++) { Color24 c = getter(Math.Min(cx, CLUSTER_SIZE - 1), Math.Min(cy, CLUSTER_SIZE - 1)); w.Write(c.R); w.Write(c.G); w.Write(c.B); } }
+    // The 5th row/column of a v0-2 cluster is the *first* row/column of the next
+    // cluster (the shared boundary vertex). The getter is passed the GLOBAL grid
+    // coordinate and is responsible for clamping to the map edge: the rightmost /
+    // bottommost cluster has no neighbour, so it re-uses its own last valid vertex.
+    protected void WriteExpanded(BinaryWriter w, int ox, int oy, Func<int, int, short> getter)
+    { for (int cy = 0; cy < CLUSTER_SIZE + 1; cy++) for (int cx = 0; cx < CLUSTER_SIZE + 1; cx++) w.Write(getter(ox + cx, oy + cy)); }
+    protected void WriteExpandedB(BinaryWriter w, int ox, int oy, Func<int, int, byte> getter)
+    { for (int cy = 0; cy < CLUSTER_SIZE + 1; cy++) for (int cx = 0; cx < CLUSTER_SIZE + 1; cx++) w.Write(getter(ox + cx, oy + cy)); }
+    protected void WriteExpandedRGB(BinaryWriter w, int ox, int oy, Func<int, int, Color24> getter)
+    { for (int cy = 0; cy < CLUSTER_SIZE + 1; cy++) for (int cx = 0; cx < CLUSTER_SIZE + 1; cx++) { Color24 c = getter(ox + cx, oy + cy); w.Write(c.R); w.Write(c.G); w.Write(c.B); } }
     protected void WriteRaw(BinaryWriter w, Func<int, int, short> getter)
     { for (int cy = 0; cy < CLUSTER_SIZE; cy++) for (int cx = 0; cx < CLUSTER_SIZE; cx++) w.Write(getter(cx, cy)); }
     protected void WriteRawB(BinaryWriter w, Func<int, int, byte> getter)
@@ -837,12 +844,12 @@ public class BZ2TerFile : TerFileBase
     protected override void WriteClusterHeights(BinaryWriter writer, int x, int y, bool compressed)
     {
         if (compressed) writer.Write(HeightMap[y, x]);
-        else if (Version < 3) WriteExpanded(writer, (cx, cy) => HeightMap[y + cy, x + cx]);
+        else if (Version < 3) WriteExpanded(writer, x, y, (gx, gy) => HeightMap[Math.Min(gy, Height - 1), Math.Min(gx, Width - 1)]);
         else WriteRaw(writer, (cx, cy) => HeightMap[y + cy, x + cx]);
     }
     protected override void WriteClusterNormals(BinaryWriter writer, int x, int y)
     {
-        if (Version < 3) WriteExpandedB(writer, (cx, cy) => NormalMap[y + cy, x + cx]);
+        if (Version < 3) WriteExpandedB(writer, x, y, (gx, gy) => NormalMap[Math.Min(gy, Height - 1), Math.Min(gx, Width - 1)]);
         else WriteRawB(writer, (cx, cy) => NormalMap[y + cy, x + cx]);
     }
 }
