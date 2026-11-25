@@ -421,6 +421,276 @@ public abstract class TerFileBase
     }
     #endregion Read Methods
 
+    #region Write Methods
+    /// <summary>Writes this TER file to disk (creating or replacing the file).</summary>
+    public void Write(string filePath)
+    {
+        using var stream = File.Create(filePath);
+        Write(stream);
+    }
+
+    /// <summary>Writes this TER file to a byte array and returns it.</summary>
+    public byte[] WriteToBytes()
+    {
+        using var stream = new MemoryStream();
+        Write(stream);
+        return stream.ToArray();
+    }
+
+    /// <summary>
+    /// Writes this TER file to an arbitrary Stream. The stream is treated purely as a
+    /// byte sink and is NOT disposed by this method (the caller owns its lifetime).
+    /// The header (magic, version, grid bounds) is plain bytes when present; version
+    /// 0 files have no header at all.
+    /// </summary>
+    public void Write(Stream stream)
+    {
+        if (stream == null) throw new ArgumentNullException(nameof(stream));
+
+        using var writer = NewWriter(stream);
+
+        // Version 0 TER files have no header (no magic, version, or grid bounds).
+        if (Version > 0)
+        {
+            writer.Write((UInt32)0x52524554u); // 'TERR'
+            writer.Write(Version);
+            writer.Write(GridMinX);
+            writer.Write(GridMinZ);
+            writer.Write(GridMaxX);
+            writer.Write(GridMaxZ);
+        }
+
+        WriteData(writer);
+    }
+
+    private static BinaryWriter NewWriter(Stream stream)
+        => new(stream, System.Text.Encoding.UTF8, leaveOpen: true);
+
+    protected void WriteData(BinaryWriter writer)
+    {
+        for (int y = 0; y < Height; y += CLUSTER_SIZE)
+        {
+            for (int x = 0; x < Width; x += CLUSTER_SIZE)
+            {
+                WriteCluster(writer, x, y);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Writes a single cluster. For v5+ files the truncate flags are emitted first
+    /// (the inverse of <see cref="ReadClusterTruncateFlags"/>); the concrete block
+    /// layout is handled by <see cref="WriteClusterData"/>.
+    /// </summary>
+    protected void WriteCluster(BinaryWriter writer, int x, int y)
+    {
+        bool haveHeight = true, haveColor = true, haveAlpha1 = true, haveAlpha2 = true, haveAlpha3 = true, haveCell = true;
+
+        if (Version >= 5)
+        {
+            haveHeight = IsHeightUniform(x, y);
+
+            Color24 c = ColorMap[y, x];
+            for (int cy = 0; cy < CLUSTER_SIZE && haveColor; cy++)
+                for (int cx = 0; cx < CLUSTER_SIZE; cx++)
+                    if (ColorMap[y + cy, x + cx] != c) { haveColor = false; break; }
+
+            for (int cy = 0; cy < CLUSTER_SIZE; cy++)
+                for (int cx = 0; cx < CLUSTER_SIZE; cx++)
+                {
+                    if (Alpha[0][y + cy, x + cx] != Alpha[0][y, x]) haveAlpha1 = false;
+                    if (Alpha[1][y + cy, x + cx] != Alpha[1][y, x]) haveAlpha2 = false;
+                    if (Alpha[2][y + cy, x + cx] != Alpha[2][y, x]) haveAlpha3 = false;
+                    if (Cell[y + cy, x + cx] != Cell[y, x]) haveCell = false;
+                }
+
+            // A set bit means the full block follows (i.e. the value is NOT collapsed to
+            // a single entry) -- matching the reader's ReadClusterTruncateFlags.
+            byte flags = 0;
+            if (!haveHeight) flags |= 0x01;
+            if (!haveColor) flags |= 0x02;
+            if (!haveAlpha1) flags |= 0x04;
+            if (!haveAlpha2) flags |= 0x08;
+            if (!haveAlpha3) flags |= 0x10;
+            if (!haveCell) flags |= 0x20;
+            writer.Write(flags);
+        }
+
+        bool single = Version >= 5;
+        WriteClusterData(writer, x, y,
+            single && haveHeight, single && haveColor,
+            single && haveAlpha1, single && haveAlpha2, single && haveAlpha3, single && haveCell);
+    }
+
+    /// <summary>Whether every height value in the cluster equals the cluster's origin value (enables v5+ single-value storage).</summary>
+    protected abstract bool IsHeightUniform(int x, int y);
+
+    protected void WriteClusterData(BinaryWriter writer, int x, int y,
+        bool compressedHeight, bool compressedColor,
+        bool compressedAlpha1, bool compressedAlpha2, bool compressedAlpha3, bool compressedCell)
+    {
+        if (Version < 3)
+        {
+            /*           X X */ WriteClusterHeights(writer, x, y, false);
+            /* E E E A A B B */ WriteClusterNormals(writer, x, y);
+            /* E E E X X X X */ WriteClusterColors(writer, x, y, false);
+            /* E E E         */ WriteClusterAlpha(writer, x, y, 0, false);
+            /* E E E X X X X */ WriteClusterAlpha(writer, x, y, 1, false);
+            /* E E E X X X X */ WriteClusterAlpha(writer, x, y, 2, false);
+            /* E E E X X X X */ WriteClusterAlpha(writer, x, y, 3, false);
+            /* X X X         */ WriteClusterTile(writer, x, y);
+            /* E F F X X X X */ WriteClusterCell(writer, x, y, false);
+            if (Version > 1) writer.Write((byte)0); // "cluster build value" -- v2 only
+            return;
+        }
+
+        if (Version < 4)
+        {
+            /*           X X */ WriteClusterHeights(writer, x, y, false);
+            /* E E E X X     */ WriteClusterNormals(writer, x, y);
+            /* E E E X X X X */ WriteClusterColors(writer, x, y, false);
+            /* E E E         */ WriteClusterAlpha(writer, x, y, 1, false);
+            /* E E E X X X X */ WriteClusterAlpha(writer, x, y, 2, false);
+            /* E E E X X X X */ WriteClusterAlpha(writer, x, y, 3, false);
+            /*       X X X X */ WriteClusterCell(writer, x, y, false);
+            /*       X X X X */ WriteClusterInfo(writer, x, y);
+            return;
+        }
+
+        // BZCC v4+: fixed-size 16x16 blocks (v4) or per-value compressed (v5+).
+        /*           X X */ WriteClusterHeights(writer, x, y, compressedHeight);
+        /*             X */ WriteClusterNormals(writer, x, y); // no-op for BZCC
+        /* E E E X X X X */ WriteClusterColors(writer, x, y, compressedColor);
+        /* E E E X X X X */ WriteClusterAlpha(writer, x, y, 1, compressedAlpha1);
+        /* E E E X X X X */ WriteClusterAlpha(writer, x, y, 2, compressedAlpha2);
+        /* E E E X X X X */ WriteClusterAlpha(writer, x, y, 3, compressedAlpha3);
+        /*       X X X X */ WriteClusterCell(writer, x, y, compressedCell);
+        /*       X X X X */ WriteClusterInfo(writer, x, y);
+        /*             X */ WriteClusterLayerConfig(writer, x, y);
+    }
+
+    /// <summary>Writes the cluster's height block (type- and version-specific).</summary>
+    protected abstract void WriteClusterHeights(BinaryWriter writer, int x, int y, bool compressed);
+    /// <summary>Writes the cluster's normal block (a no-op for BZCC, which has no normals).</summary>
+    protected abstract void WriteClusterNormals(BinaryWriter writer, int x, int y);
+
+    protected void WriteClusterColors(BinaryWriter writer, int x, int y, bool compressed)
+    {
+        if (compressed)
+        {
+            Color24 c = ColorMap[y, x];
+            writer.Write(c.R); writer.Write(c.G); writer.Write(c.B);
+            return;
+        }
+        if (Version < 3)
+            WriteExpandedRGB(writer, (cx, cy) => ColorMap[y + cy, x + cx]);
+        else if (Version < 4)
+            WriteRawRGB(writer, (cx, cy) => ColorMap[y + cy, x + cx]);
+        else
+        {
+            for (int cy = 0; cy < CLUSTER_SIZE; cy++)
+                for (int cx = 0; cx < CLUSTER_SIZE; cx++)
+                {
+                    Color24 cc = ColorMap[y + cy, x + cx];
+                    writer.Write(cc.R); writer.Write(cc.G); writer.Write(cc.B);
+                }
+        }
+    }
+
+    protected void WriteClusterAlpha(BinaryWriter writer, int x, int y, int layer, bool compressed)
+    {
+        if (layer == 0)
+        {
+            if (Version < 3)
+                for (int i = 0; i < (CLUSTER_SIZE + 1) * (CLUSTER_SIZE + 1); i++)
+                    writer.Write((byte)0); // layer 0 slot: present in the file, unused by the engine
+            return;
+        }
+
+        byte[,] map = Alpha[layer - 1];
+        if (compressed)
+        {
+            writer.Write(map[y, x]);
+            return;
+        }
+        if (Version < 3)
+            WriteExpandedB(writer, (cx, cy) => map[y + cy, x + cx]);
+        else if (Version < 4)
+            WriteRawB(writer, (cx, cy) => map[y + cy, x + cx]);
+        else
+        {
+            for (int cy = 0; cy < CLUSTER_SIZE; cy++)
+                for (int cx = 0; cx < CLUSTER_SIZE; cx++)
+                    writer.Write(map[y + cy, x + cx]);
+        }
+    }
+
+    protected void WriteClusterTile(BinaryWriter writer, int x, int y)
+    {
+        if (Version >= 3)
+            return; // this legacy data block was later stored in the Info data (see ReadClusterTile)
+        uint v = Info[y / CLUSTER_SIZE, x / CLUSTER_SIZE];
+        writer.Write((byte)(v & 0xF));
+        writer.Write((byte)((v >> 4) & 0xF));
+        writer.Write((byte)((v >> 8) & 0xF));
+        writer.Write((byte)((v >> 12) & 0xF));
+    }
+
+    protected void WriteClusterCell(BinaryWriter writer, int x, int y, bool compressed)
+    {
+        if (Version < 3)
+        {
+            if (Version > 0)
+                WriteExpandedB(writer, (cx, cy) => (byte)Cell[y + cy, x + cx]);
+            // v0 has no cell data at all
+            return;
+        }
+
+        if (compressed)
+        {
+            writer.Write((byte)Cell[y, x]);
+            return;
+        }
+        if (Version < 4)
+            WriteRawB(writer, (cx, cy) => (byte)Cell[y + cy, x + cx]);
+        else
+        {
+            for (int cy = 0; cy < CLUSTER_SIZE; cy++)
+                for (int cx = 0; cx < CLUSTER_SIZE; cx++)
+                    writer.Write((byte)Cell[y + cy, x + cx]);
+        }
+    }
+
+    protected void WriteClusterInfo(BinaryWriter writer, int x, int y)
+    {
+        if (Version < 3)
+            return; // cluster info is stored entirely differently in v0-2 (before the cell data)
+        writer.Write(Info[y / CLUSTER_SIZE, x / CLUSTER_SIZE]);
+    }
+
+    protected void WriteClusterLayerConfig(BinaryWriter writer, int x, int y)
+    {
+        if (Version < 6) return; // only present in TER v6+
+        for (int layer = 0; layer < TILE_LAYERS; layer++)
+            writer.Write(LayerConfig[layer][y / CLUSTER_SIZE, x / CLUSTER_SIZE]);
+    }
+
+    // Block-writing helpers (instance methods so they use the concrete CLUSTER_SIZE).
+    protected void WriteExpanded(BinaryWriter w, Func<int, int, short> getter)
+    { for (int cy = 0; cy < CLUSTER_SIZE + 1; cy++) for (int cx = 0; cx < CLUSTER_SIZE + 1; cx++) w.Write(getter(Math.Min(cx, CLUSTER_SIZE - 1), Math.Min(cy, CLUSTER_SIZE - 1))); }
+    protected void WriteExpandedB(BinaryWriter w, Func<int, int, byte> getter)
+    { for (int cy = 0; cy < CLUSTER_SIZE + 1; cy++) for (int cx = 0; cx < CLUSTER_SIZE + 1; cx++) w.Write(getter(Math.Min(cx, CLUSTER_SIZE - 1), Math.Min(cy, CLUSTER_SIZE - 1))); }
+    protected void WriteExpandedRGB(BinaryWriter w, Func<int, int, Color24> getter)
+    { for (int cy = 0; cy < CLUSTER_SIZE + 1; cy++) for (int cx = 0; cx < CLUSTER_SIZE + 1; cx++) { Color24 c = getter(Math.Min(cx, CLUSTER_SIZE - 1), Math.Min(cy, CLUSTER_SIZE - 1)); w.Write(c.R); w.Write(c.G); w.Write(c.B); } }
+    protected void WriteRaw(BinaryWriter w, Func<int, int, short> getter)
+    { for (int cy = 0; cy < CLUSTER_SIZE; cy++) for (int cx = 0; cx < CLUSTER_SIZE; cx++) w.Write(getter(cx, cy)); }
+    protected void WriteRawB(BinaryWriter w, Func<int, int, byte> getter)
+    { for (int cy = 0; cy < CLUSTER_SIZE; cy++) for (int cx = 0; cx < CLUSTER_SIZE; cx++) w.Write(getter(cx, cy)); }
+    protected void WriteRawRGB(BinaryWriter w, Func<int, int, Color24> getter)
+    { for (int cy = 0; cy < CLUSTER_SIZE; cy++) for (int cx = 0; cx < CLUSTER_SIZE; cx++) { Color24 c = getter(cx, cy); w.Write(c.R); w.Write(c.G); w.Write(c.B); } }
+
+    #endregion Write Methods
+
     #region Accessors
     // Per-cluster info word layout (as documented by BZ2TerrainEditor):
     //   bits  0- 3: tile index layer 0
@@ -555,6 +825,26 @@ public class BZ2TerFile : TerFileBase
         if (Version < 3) reader.BaseStream.Seek(5, SeekOrigin.Current); // 5th row of vertecies (from next cluster)
         // TODO figure out what to do with data outside the map bounds, if we can synthesize it
     }
+
+    protected override bool IsHeightUniform(int x, int y)
+    {
+        short h = HeightMap[y, x];
+        for (int cy = 0; cy < CLUSTER_SIZE; cy++)
+            for (int cx = 0; cx < CLUSTER_SIZE; cx++)
+                if (HeightMap[y + cy, x + cx] != h) return false;
+        return true;
+    }
+    protected override void WriteClusterHeights(BinaryWriter writer, int x, int y, bool compressed)
+    {
+        if (compressed) writer.Write(HeightMap[y, x]);
+        else if (Version < 3) WriteExpanded(writer, (cx, cy) => HeightMap[y + cy, x + cx]);
+        else WriteRaw(writer, (cx, cy) => HeightMap[y + cy, x + cx]);
+    }
+    protected override void WriteClusterNormals(BinaryWriter writer, int x, int y)
+    {
+        if (Version < 3) WriteExpandedB(writer, (cx, cy) => NormalMap[y + cy, x + cx]);
+        else WriteRawB(writer, (cx, cy) => NormalMap[y + cy, x + cx]);
+    }
 }
 
 public class BZCCTerFile : TerFileBase
@@ -595,4 +885,24 @@ public class BZCCTerFile : TerFileBase
         }
     }
     protected override void ReadClusterNormals(BinaryReader reader, int x, int y) { }
+
+    protected override bool IsHeightUniform(int x, int y)
+    {
+        float h = HeightMap[y, x];
+        for (int cy = 0; cy < CLUSTER_SIZE; cy++)
+            for (int cx = 0; cx < CLUSTER_SIZE; cx++)
+                if (HeightMap[y + cy, x + cx] != h) return false;
+        return true;
+    }
+    protected override void WriteClusterHeights(BinaryWriter writer, int x, int y, bool compressed)
+    {
+        if (compressed) writer.Write(HeightMap[y, x]);
+        else
+        {
+            for (int cy = 0; cy < CLUSTER_SIZE; cy++)
+                for (int cx = 0; cx < CLUSTER_SIZE; cx++)
+                    writer.Write(HeightMap[y + cy, x + cx]);
+        }
+    }
+    protected override void WriteClusterNormals(BinaryWriter writer, int x, int y) { }
 }
