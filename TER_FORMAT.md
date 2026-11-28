@@ -32,8 +32,10 @@ data:
 | 6       | BZCC     | 16×16        | reads directly (per-value compressed)       | 16×16 per cluster     |
 
 BZ2 (v0–v3) is a **low-resolution** format: the on-disk cluster is 4×4 and is
-**upsampled** to the engine's native 16×16 using a polyphase kernel. BZCC (v4–v6) is
-the **native-resolution** format: the on-disk cluster is already 16×16, no upsampling.
+**upsampled** to the engine's native 16×16 using a polyphase kernel when loaded
+in BZCC. **upsampled** to the engine's native 16×16 using a polyphase kernel.
+BZCC (v4–v6) is the **native-resolution** format: the on-disk cluster is already
+16×16, no upsampling.
 
 There are **two more legacy families** that the game also loads but which are **not
 part of this library** (no `TERR` header):
@@ -74,10 +76,17 @@ out of scope for this library.
 
 ## 3. Per-cluster data layout (in file order)
 
-Legend: **H** Height, **N** Normal, **C** Color, **A₁…A₃** Alpha (layers 1–3),
-**L₀** "layer-0 alpha slot" (v0–v2 only, *unused*), **T** legacy per-layer Tile bytes
-(v0–v2), **CL** Cell type, **BV** v2 "cluster build value", **I** Info word,
-**F** v5+ truncate flags, **LC** LayerConfig.
+Legend:  
+**H** Height,  
+**N** Normal,  
+**C** Color,  
+**A₀…A₃** Alpha (layers 1–3 are real, layer 0 is skipped legacy data),  
+**T** legacy per-layer Tile bytes (v0–v2),  
+**CL** Cell type,  
+**BV** v2 "cluster build value",  
+**I** Info word,  
+**F** v5+ truncate flags,  
+**LC** LayerConfig.
 
 ### v0 (BZ2, 4×4, expanded 5×5 blocks)
 
@@ -86,7 +95,7 @@ Legend: **H** Height, **N** Normal, **C** Color, **A₁…A₃** Alpha (layers 1
 | 1 | H (4×4 + shared 5th row/col) | 5×5×`short` | **read** (4×4) | read |
 | 2 | N | 5×5×`byte` | **skipped** (regenerated) | read |
 | 3 | C (4×4 + shared) | 5×5×RGB | **read** (4×4) | read |
-| 4 | L₀ (layer-0 alpha slot) | 5×5×`byte` | **skipped** (unused) | skipped |
+| 4 | A₀ (layer-0 alpha slot) | 5×5×`byte` | **skipped** (unused) | skipped |
 | 5 | A₁ | 5×5×`byte` | read | read |
 | 6 | A₂ | 5×5×`byte` | read | read |
 | 7 | A₃ | 5×5×`byte` | read | read |
@@ -102,7 +111,7 @@ Legend: **H** Height, **N** Normal, **C** Color, **A₁…A₃** Alpha (layers 1
 | 1 | H | 5×5×`short` | read (4×4) | read |
 | 2 | N | 5×5×`byte` | **skipped** | read |
 | 3 | C | 5×5×RGB | read (4×4) | read |
-| 4 | L₀ | 5×5×`byte` | **skipped** | skipped |
+| 4 | A₀ | 5×5×`byte` | **skipped** | skipped |
 | 5 | A₁ | 5×5×`byte` | read | read |
 | 6 | A₂ | 5×5×`byte` | read | read |
 | 7 | A₃ | 5×5×`byte` | read | read |
@@ -116,7 +125,7 @@ Legend: **H** Height, **N** Normal, **C** Color, **A₁…A₃** Alpha (layers 1
 | 1 | H | 5×5×`short` | read (4×4) | read |
 | 2 | N | 5×5×`byte` | **skipped** | read |
 | 3 | C | 5×5×RGB | read (4×4) | read |
-| 4 | L₀ | 5×5×`byte` | **skipped** | skipped |
+| 4 | A₀ | 5×5×`byte` | **skipped** | skipped |
 | 5 | A₁ | 5×5×`byte` | read | read |
 | 6 | A₂ | 5×5×`byte` | read | read |
 | 7 | A₃ | 5×5×`byte` | read | read |
@@ -215,7 +224,7 @@ Legend: **H** Height, **N** Normal, **C** Color, **A₁…A₃** Alpha (layers 1
 * There are **4 texture layers** (`TILE_LAYERS == 4`) but only **3 alpha maps**
   (`TILE_LAYERS - 1`); layer 0 is the opaque base and layers 1–3 are blended with
   their alpha.
-* **v0–v2 only:** a *layer-0* alpha block (`L₀`) is present on disk and is
+* **v0–v2 only:** a *layer-0* alpha block (`A₀`) is present on disk and is
   **skipped/unused** by the game. The library seeks past it and does not expose it.
 * v3+: only the 3 alpha blocks.
 
@@ -299,7 +308,7 @@ flag space that the game never reads** — it masks it off with `& 0xF`.
   for every cluster.
 * The library ignores them (it stores only the low nybbles into `Info`).
 
-### 6.2 The v0–v2 layer-0 alpha block (`L₀`)
+### 6.2 The v0–v2 layer-0 alpha block (`A₀`)
 Present on disk (5×5) but **skipped by the game**. Unused; the library seeks
 past it and does not expose it.
 
