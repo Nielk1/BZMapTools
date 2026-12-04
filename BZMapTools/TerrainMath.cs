@@ -220,4 +220,78 @@ public static class TerrainMath
         float inv = -1.0f / MathF.Sqrt(nx * nx + ny * ny + nz * nz);
         return new Normal(nx * inv, ny * inv, nz * inv);
     }
+
+    #region Stored byte normals (BZ2 packed normal)
+
+    /// <summary>
+    /// The 256-entry table BZ2 uses to store a vertex normal as a single byte: the byte is an
+    /// index into this table (8 pitch levels x 32 yaw levels, scanned zigzag so adjacent indices
+    /// are adjacent directions). Y is up. All entries are unit vectors pointing upward (terrain
+    /// normals never dip below the horizon).
+    /// </summary>
+    public static readonly Normal[] StoredNormalTable = CreateStoredNormalTable();
+
+    private static Normal[] CreateStoredNormalTable()
+    {
+        var table = new Normal[256];
+        int n = 0;
+
+        // initial pitch angle
+        double pitchAngle = -Math.PI * 15 / 32;
+
+        // for each pitch...
+        for (int p = 0; p < 8; p++)
+        {
+            double pSin = Math.Sin(pitchAngle);
+            double pCos = Math.Cos(pitchAngle);
+
+            // advance to next pitch angle
+            pitchAngle += Math.PI / 16;
+
+            // zigzag: odd rows start half a yaw step over
+            double yawAngle = (p & 1) != 0 ? Math.PI / 32 : 0.0;
+
+            // for each yaw...
+            for (int y = 0; y < 32; y++)
+            {
+                double ySin = Math.Sin(yawAngle);
+                double yCos = Math.Cos(yawAngle);
+
+                // advance to next yaw angle
+                yawAngle += Math.PI * 2 / 32;
+
+                // calculate normal
+                table[n] = new Normal((float)(ySin * pCos), (float)(-pSin), (float)(yCos * pCos));
+                n++;
+            }
+        }
+        return table;
+    }
+
+    /// <summary>Converts a stored byte normal (a TER <c>NormalMap</c> entry) into its three floats (X, Y, Z; Y up).</summary>
+    public static Normal DecodeStoredNormal(byte packed) => StoredNormalTable[packed];
+
+    /// <summary>
+    /// Converts three floats (X, Y, Z; Y up) into the stored byte normal: the index of the table
+    /// entry most aligned with the direction (the game's quantization; the vector need not be
+    /// normalized). Ties resolve to the lowest index.
+    /// </summary>
+    public static byte EncodeStoredNormal(float x, float y, float z)
+    {
+        int best = 0;
+        float bestDot = float.MinValue;
+        for (int i = 0; i < StoredNormalTable.Length; i++)
+        {
+            var n = StoredNormalTable[i];
+            float dot = n.X * x + n.Y * y + n.Z * z;
+            if (dot > bestDot)
+            {
+                bestDot = dot;
+                best = i;
+            }
+        }
+        return (byte)best;
+    }
+
+    #endregion Stored byte normals (BZ2 packed normal)
 }
