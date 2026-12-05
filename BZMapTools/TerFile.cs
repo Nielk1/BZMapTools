@@ -49,6 +49,12 @@ public abstract class TerFileBase
     public int Height { get { return GridMaxZ - GridMinZ; } }
     public Color24[,] ColorMap { get; protected set; }
     public byte[][,] Alpha { get; protected set; }
+
+    /// <summary>
+    /// Per-grid cell types. BZCC reads these for v4-6, but skips (and regenerates)
+    /// the stored v1-3 bytes on load; BZ2 (original) is suspected to load and use the
+    /// stored bytes. v0 stores no cell data at all.
+    /// </summary>
     public CellType[,] Cell { get; protected set; }
 
     /// <summary>
@@ -574,7 +580,7 @@ public abstract class TerFileBase
 
     /// <summary>Writes the cluster's height block (type- and version-specific).</summary>
     protected abstract void WriteClusterHeights(BinaryWriter writer, int x, int y, bool compressed);
-    /// <summary>Writes the cluster's normal block (a no-op for BZCC, which has no normals).</summary>
+    /// <summary>Writes the cluster's normal block (a no-op for BZCC, whose v4+ format stores no normal block).</summary>
     protected abstract void WriteClusterNormals(BinaryWriter writer, int x, int y);
 
     protected void WriteClusterColors(BinaryWriter writer, int x, int y, bool compressed)
@@ -795,6 +801,11 @@ public class BZ2TerFile : TerFileBase
     #region Properties
     public override int CLUSTER_SIZE => 4;
     public Int16[,] HeightMap { get; protected set; }
+
+    /// <summary>
+    /// Stored BZ2 byte normals (v0-3 only). BZCC skips these on load and regenerates
+    /// normals from the heightfield; BZ2 (original) is suspected to load and use them.
+    /// </summary>
     public byte[,] NormalMap { get; protected set; }
     #endregion Properties
 

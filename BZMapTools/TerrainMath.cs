@@ -9,11 +9,13 @@ namespace Bz2TerFile;
 ///
 ///   * <see cref="UpsampleCluster"/>  - a polyphase decimated kernel convolution that
 ///     turns a srcClusterSize (4 or 8) grid into a 16x16 grid.
-///   * <see cref="GenerateNormal"/>   - the six-neighbor triangle-normal average the
-///     renderer uses for BZCC (which stores no normals at all).
+///   * <see cref="GenerateNormal"/>   - the six-neighbor triangle-normal average BZCC
+///     uses to regenerate normals (v4+ TER stores no normals at all).
 ///
-/// Note: the game SKIPS the stored BZ2 byte-normal entirely and always regenerates
-/// normals from the height field via GenerateNormal.
+/// Note: BZCC SKIPS the stored BZ2 byte-normal entirely and always regenerates
+/// normals from the height field via GenerateNormal (observed). BZ2 (the original
+/// game) is SUSPECTED to load and use the stored byte normal - no BZ2 code was
+/// reviewed to confirm.
 /// </summary>
 public static class TerrainMath
 {
