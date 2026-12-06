@@ -458,8 +458,74 @@ flowchart TD
 
 
 ### LayerConfig (`LC`, v6+)
-* Four `byte`s (one per layer). See §6 for the layout. Introduced in v6; BZCC
-  zeroes it for v4/v5.
+* Four `byte`s — one **per texture layer** (layers 0–3, in that order) — describing
+  how that layer's texture is applied to this cluster: its UV-mapping mode, an
+  orientation transform, and a tiling scale. Introduced in v6; BZCC zeroes it for
+  v4/v5. The library reads and writes it (byte-for-byte round-trip).
+
+**Per-byte layout** (`TTT RRR MM`, LSB → MSB):
+
+| Bits  | Field | Meaning                                      |
+|-------|-------|----------------------------------------------|
+| 7–6   | MM    | UV mode (0–3)                                |
+| 5–3   | RRR   | orientation transform: rotation + flip (0–7) |
+| 2–0   | TTT   | tiling scale (0–7)                           |
+
+```mermaid
+packet
+    title: "LayerConfig byte (u8, one per layer) — bit layout"
+    0-2: "TTT — tiling scale (0–7)"
+    3-5: "RRR — rotation / flip (0–7)"
+    6-7: "MM — UV mode (0–3)"
+```
+
+**MM — UV mode (bits 7–6):** selects how this cluster generates the layer's texture
+coordinates:
+
+| Value | Mode        | Meaning                                                                    |
+|-------|-------------|----------------------------------------------------------------------------|
+| 0     | Planar      | *Default.* Straight planar tiling of the texture across the surface.       |
+| 1     | Anti-Tiling | Breaks up the regular repeat so a tiled pattern is not obvious.            |
+| 2     | Triplanar   | Projects the texture along all three axes; best for hills some cliffs.     |
+| 3     | Wall-Lock   | Locks the mapping to the vertical axis; best for cliffs and walls.         |
+
+Note that some modes, such as Anti-Tiling and Triplanar, are more expensive to render
+as they must sample textures multiple times.
+
+**RRR — rotation / flip (bits 5–3):** a per-cluster, per-layer orientation of the
+layer's texture. Bits 3–4 hold a rotation in 90° steps (0–3); bit 5 is a mirror
+flag. Together they give the full eight symmetries of a square:
+
+| Value | Bits (flip, rot) | Orientation                                            |
+|-------|------------------|--------------------------------------------------------|
+| 0     | (0, 0)           | *Default* — no transform                               |
+| 1     | (0, 1)           | rotated 90°                                            |
+| 2     | (0, 2)           | rotated 180°                                           |
+| 3     | (0, 3)           | rotated 270°                                           |
+| 4     | (1, 0)           | mirrored                                               |
+| 5     | (1, 1)           | mirrored + 90° (a diagonal mirror)                     |
+| 6     | (1, 2)           | mirrored + 180° (equivalently, a pure vertical mirror) |
+| 7     | (1, 3)           | mirrored + 270° (a diagonal mirror)                    |
+
+The transform is **per cluster**, not per texture: neighbouring clusters may orient
+the same texture differently, so tiling is not required to line up across cluster
+boundaries.
+
+**TTT — tiling scale (bits 2–0):** the texture tiling-scale index for this cluster:
+
+| Value | Scale          |
+|-------|----------------|
+| 0     | *1.0×* (default) |
+| 1     | 1.5×           |
+| 2     | 2.0×           |
+| 3     | 4.0×           |
+| 4     | 8.0×           |
+| 5     | 0.25×          |
+| 6     | 0.5×           |
+| 7     | 0.75×          |
+
+Library accessors: raw `byte[4][,] LayerConfig` plus `GetTileUVMode`, `GetTileFlip`,
+`GetTileRotation`, `GetTileScale` (`TerFile.cs`).
 
 ---
 
@@ -548,11 +614,10 @@ treats them differently across versions:
 * **v5+ truncate flags** (`F`) — **are** read and honoured by the loader to decide
   full-block vs single-value. This is real file-layout data, **not** a render hint; the
   library must handle it to parse the stream correctly.
-* **v6 LayerConfig** (`LC`) — **is** used by BZCC. Each layer byte is
-  `MM RRR TTT` (`MM` UV mode bits 7–6, `RRR` rotation/flip transform bits 5–3,
-  `TTT` tiling scale bits 2–0). In the optimized mesh path the four bytes are applied
-  directly: layer0→vertex alpha, layer1→diffuse alpha, layer2→`uv.u` offset ×2,
-  layer3→`uv.v` offset ×2. Live data, **not** vestigial.
+* **v6 LayerConfig** (`LC`) — **is** used by BZCC. Four bytes, one per texture
+  layer: `MM` UV mode (bits 7–6), `RRR` rotation/flip (bits 5–3), `TTT` tiling
+  scale (bits 2–0) — see the *LayerConfig* section in §3 for the full per-value
+  meaning. Live data, **not** vestigial.
 * **Owner team (bits 20–23)** and **build type (bits 24–25)** — live data, read and
   used (building / ownership logic).
 
