@@ -401,11 +401,11 @@ that mirror rotated clockwise. In every state the markers sit in two *adjacent*
 corners, and all eight placements are different:
 
 ```mermaid
-block-beta
+block
     columns 24
-    x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24
-    y1 y2 y3 y4 y5 y6 y7 y8 y9 y10 y11 y12 y13 y14 y15 y16 y17 y18 y19 y20 y21 y22 y23 y24
-    z1["0"] z2 z3 z4["1"] z5 z6 z7["2"] z8 z9 z10["3"] z11 z12 z13["4"] z14 z15 z16["5"] z17 z18 z19["6"] z20 z21 z22["7"] z23 z24
+    x1[" "] x2[" "] x3[" "] x4[" "] x5[" "] x6[" "] x7[" "] x8[" "] x9[" "] x10[" "] x11[" "] x12[" "] x13[" "] x14[" "] x15[" "] x16[" "] x17[" "] x18[" "] x19[" "] x20[" "] x21[" "] x22[" "] x23[" "] x24[" "]
+    y1[" "] y2[" "] y3[" "] y4[" "] y5[" "] y6[" "] y7[" "] y8[" "] y9[" "] y10[" "] y11[" "] y12[" "] y13[" "] y14[" "] y15[" "] y16[" "] y17[" "] y18[" "] y19[" "] y20[" "] y21[" "] y22[" "] y23[" "] y24[" "]
+    z1["0"]:2 z3[" "] z4["1"]:2 z6[" "] z7["2"]:2 z9[" "] z10["3"]:2 z12[" "] z13["4"]:2 z15[" "] z16["5"]:2 z18[" "] z19["6"]:2 z21[" "] z22["7"]:2 z24[" "]
     classDef markA fill:#58a6ff,stroke:#58a6ff
     classDef markB fill:#3fb950,stroke:#3fb950
     classDef corner fill:#21262d,stroke:#3a3a3e
@@ -414,7 +414,7 @@ block-beta
     class x1,x5,x14,x22,y8,y10,y17,y19 markA
     class x2,x10,x13,x17,y5,y7,y20,y22 markB
     class x4,x7,x8,x11,x16,x19,x20,x23,y1,y2,y4,y11,y13,y14,y16,y23 corner
-    class x3,x6,x9,x12,x15,x18,x21,x24,y3,y6,y9,y12,y15,y18,y21,y24,z2,z3,z5,z6,z8,z9,z11,z12,z14,z15,z17,z18,z20,z21,z23,z24 gap
+    class x3,x6,x9,x12,x15,x18,x21,x24,y3,y6,y9,y12,y15,y18,y21,y24,z3,z6,z9,z12,z15,z18,z21,z24 gap
     class z1,z4,z7,z10,z13,z16,z19,z22 lbl
 ```
 
