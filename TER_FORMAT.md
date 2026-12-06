@@ -35,18 +35,6 @@ data:
 **File-level overview** — a `.ter` file is a (header-less or headed) sequence of
 fixed-layout clusters (byte offsets shown):
 
-```mermaid
-packet
-    title: ".ter file (v1–v6) — byte offsets; v0 has no header, just the cluster data"
-    0-3: "magic (u32) — 0x52524554 'TERR'"
-    4-7: "version (u32) — bit 31: draft compression"
-    8-9: "GridMinX (i16)"
-    10-11: "GridMinZ (i16)"
-    12-13: "GridMaxX (i16)"
-    14-15: "GridMaxZ (i16)"
-    16-255: "cluster data — variable length, row-major cluster stream (see §3)"
-```
-
 > Clusters are stored **row-major** — outer loop over the Z axis, inner loop over X
 > (left → right across each row, then down the rows) — see `ReadData` / `WriteData`
 > in `TerFile.cs`.
@@ -141,19 +129,6 @@ annotation is read and used by BZCC. Annotated boxes: "BZCC regenerates / BZ2 su
 
 > v0 has **no cell data at all** (the cell block is only present from v1 onward).
 
-```mermaid
-packet
-    title: "v0 cluster — 254 bytes"
-    0-49: "H height — 5×5 s16 (50 B)"
-    50-74: "N normal — 5×5 u8 · BZCC regenerates / BZ2 suspected"
-    75-149: "C color — 5×5 RGB (75 B)"
-    150-174: "A₀ alpha0 — 5×5 u8 · skipped, unused"
-    175-199: "A₁ alpha — 5×5 u8 (25 B)"
-    200-224: "A₂ alpha (25 B)"
-    225-249: "A₃ alpha (25 B)"
-    250-253: "T tile — 4 × u8 (low nybble → Info)"
-```
-
 > v0 cluster total: **254 B** — which is why a headerless v0 map's grid can be derived
 > from `floor(sqrt(filesize / 254))`.
 
@@ -171,20 +146,6 @@ packet
 | 8 | T (4 × `byte`) | 4 | **read low nybble only** | read → `Info` |
 | 9 | CL (cell) | 5×5×`byte` | **skipped** (BZCC regenerates; BZ2 suspected loaded) | read (4×4) |
 
-```mermaid
-packet
-    title: "v1 cluster — 279 bytes"
-    0-49: "H height — 5×5 s16 (50 B)"
-    50-74: "N normal — 5×5 u8 · BZCC regenerates / BZ2 suspected"
-    75-149: "C color — 5×5 RGB (75 B)"
-    150-174: "A₀ alpha0 — 5×5 u8 · skipped, unused"
-    175-199: "A₁ alpha — 5×5 u8 (25 B)"
-    200-224: "A₂ alpha (25 B)"
-    225-249: "A₃ alpha (25 B)"
-    250-253: "T tile — 4 × u8 (low nybble → Info)"
-    254-278: "CL cell — 5×5 u8 · BZCC regenerates / BZ2 suspected"
-```
-
 > v1 cluster total: **279 B**.
 
 ### v2 (BZ2, 4×4, expanded 5×5 blocks)
@@ -201,21 +162,6 @@ packet
 | 8 | T (4 × `byte`) | 4 | **read low nybble only** | read → `Info` |
 | 9 | CL (cell) | 5×5×`byte` | **skipped** (BZCC regenerates; BZ2 suspected loaded) | read (4×4) |
 | 10 | **BV** "cluster build value" | 1 | **skipped** (unused by BZCC) | writes `0` |
-
-```mermaid
-packet
-    title: "v2 cluster — 280 bytes"
-    0-49: "H height — 5×5 s16 (50 B)"
-    50-74: "N normal — 5×5 u8 · BZCC regenerates / BZ2 suspected"
-    75-149: "C color — 5×5 RGB (75 B)"
-    150-174: "A₀ alpha0 — 5×5 u8 · skipped, unused"
-    175-199: "A₁ alpha — 5×5 u8 (25 B)"
-    200-224: "A₂ alpha (25 B)"
-    225-249: "A₃ alpha (25 B)"
-    250-253: "T tile — 4 × u8 (low nybble → Info)"
-    254-278: "CL cell — 5×5 u8 · BZCC regenerates / BZ2 suspected"
-    279: "BV build — u8 · skipped, vestigial"
-```
 
 > v2 cluster total: **280 B**.
 
@@ -235,19 +181,6 @@ packet
 > v3 is the first version with an **Info word** (tile indices + visibility + owner +
 > build type) and the first with **no** layer-0 alpha slot and **no** legacy Tile bytes.
 
-```mermaid
-packet
-    title: "v3 cluster — 164 bytes"
-    0-31: "H height — 4×4 s16 (32 B)"
-    32-47: "N normal — 4×4 u8 · BZCC regenerates / BZ2 suspected"
-    48-95: "C color — 4×4 RGB (48 B)"
-    96-111: "A₁ alpha (16 B)"
-    112-127: "A₂ alpha (16 B)"
-    128-143: "A₃ alpha (16 B)"
-    144-159: "CL cell — 4×4 u8 · BZCC regenerates / BZ2 suspected"
-    160-163: "I info word (u32)"
-```
-
 > v3 cluster total: **164 B**.
 
 ### v4 (BZCC, 16×16, fixed blocks)
@@ -265,18 +198,6 @@ packet
 > v4 has **no** truncate flags and **no** LayerConfig. Cell **is** read (not
 > regenerated) from v4 onward.
 
-```mermaid
-packet
-    title: "v4 cluster — 2816 bytes"
-    0-1023: "H height — 16×16 f32 (1024 B)"
-    1024-1791: "C color — 16×16 RGB (768 B)"
-    1792-2047: "A₁ alpha (256 B)"
-    2048-2303: "A₂ alpha (256 B)"
-    2304-2559: "A₃ alpha (256 B)"
-    2560-2815: "CL cell (256 B)"
-    2816-2819: "I info word (u32)"
-```
-
 > v4 cluster total: **2 816 B**.
 
 ### v5 (BZCC, 16×16, per-value compressed)
@@ -291,19 +212,6 @@ packet
 | 6 | A₃ | 16×16×`byte` **or** 1 | read | read |
 | 7 | CL | 16×16×`byte` **or** 1 | read | read |
 | 8 | **I** Info word | 4 | read | read |
-
-```mermaid
-packet
-    title: "v5 cluster — 16–2821 bytes (ranges below assume every block is full)"
-    0: "F truncate flags (u8) — one bit per block: full or single value"
-    1-1024: "H height — 16×16 f32 or 1×f32 (F bit 0)"
-    1025-1792: "C color — 16×16 RGB or 1×RGB (F bit 1)"
-    1793-2048: "A₁ alpha — 256×u8 or 1×u8 (F bit 2)"
-    2049-2304: "A₂ alpha (F bit 3)"
-    2305-2560: "A₃ alpha (F bit 4)"
-    2561-2816: "CL cell — 256×u8 or 1×u8 (F bit 5)"
-    2817-2820: "I info word (u32)"
-```
 
 > Each data block is either one uniform value or the full 16×16 grid — chosen per-block
 > by `F` (decision flow in §4 "Truncate flags"). v5 cluster size: **16 B** (all uniform)
@@ -322,20 +230,6 @@ packet
 | 7 | CL | 16×16×`byte` **or** 1 | read | read |
 | 8 | **I** Info word | 4 | read | read |
 | 9 | **LC** LayerConfig | 4 | read | read |
-
-```mermaid
-packet
-    title: "v6 cluster — 20–2825 bytes (ranges below assume every block is full)"
-    0: "F truncate flags (u8) — one bit per block: full or single value"
-    1-1024: "H height — 16×16 f32 or 1×f32 (F bit 0)"
-    1025-1792: "C color — 16×16 RGB or 1×RGB (F bit 1)"
-    1793-2048: "A₁ alpha — 256×u8 or 1×u8 (F bit 2)"
-    2049-2304: "A₂ alpha (F bit 3)"
-    2305-2560: "A₃ alpha (F bit 4)"
-    2561-2816: "CL cell — 256×u8 or 1×u8 (F bit 5)"
-    2817-2820: "I info word (u32)"
-    2821-2824: "LC layer config (4 × u8)"
-```
 
 > v6 cluster size: **20 B** (all blocks uniform) to **2 825 B** (all blocks full).
 
@@ -471,14 +365,6 @@ flowchart TD
 | 5–3   | RRR   | orientation transform: rotation + flip (0–7) |
 | 2–0   | TTT   | tiling scale (0–7)                           |
 
-```mermaid
-packet
-    title: "LayerConfig byte (u8, one per layer) — bit layout"
-    0-2: "TTT — tiling scale (0–7)"
-    3-5: "RRR — rotation / flip (0–7)"
-    6-7: "MM — UV mode (0–3)"
-```
-
 **MM — UV mode (bits 7–6):** selects how this cluster generates the layer's texture
 coordinates:
 
@@ -506,6 +392,34 @@ flag. Together they give the full eight symmetries of a square:
 | 5     | (1, 1)           | mirrored + 90° (a diagonal mirror)                     |
 | 6     | (1, 2)           | mirrored + 180° (equivalently, a pure vertical mirror) |
 | 7     | (1, 3)           | mirrored + 270° (a diagonal mirror)                    |
+
+**The eight states, drawn.** Give the texture two corner markers — one top-left
+(blue) and one top-right (green), as in state `0`. Every other state is the same
+two markers, just relocated: states `1`–`3` rotate them clockwise (90° / 180° /
+270°), state `4` mirrors them (the top pair is swapped), and states `5`–`7` are
+that mirror rotated clockwise. In every state the markers sit in two *adjacent*
+corners, and all eight placements are different:
+
+```mermaid
+block-beta
+    columns 24
+    x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24
+    y1 y2 y3 y4 y5 y6 y7 y8 y9 y10 y11 y12 y13 y14 y15 y16 y17 y18 y19 y20 y21 y22 y23 y24
+    z1["0"] z2 z3 z4["1"] z5 z6 z7["2"] z8 z9 z10["3"] z11 z12 z13["4"] z14 z15 z16["5"] z17 z18 z19["6"] z20 z21 z22["7"] z23 z24
+    classDef markA fill:#58a6ff,stroke:#58a6ff
+    classDef markB fill:#3fb950,stroke:#3fb950
+    classDef corner fill:#21262d,stroke:#3a3a3e
+    classDef gap fill:none,stroke:none
+    classDef lbl fill:none,stroke:none,color:#90c8ff
+    class x1,x5,x14,x22,y8,y10,y17,y19 markA
+    class x2,x10,x13,x17,y5,y7,y20,y22 markB
+    class x4,x7,x8,x11,x16,x19,x20,x23,y1,y2,y4,y11,y13,y14,y16,y23 corner
+    class x3,x6,x9,x12,x15,x18,x21,x24,y3,y6,y9,y12,y15,y18,y21,y24,z2,z3,z5,z6,z8,z9,z11,z12,z14,z15,z17,z18,z20,z21,z23,z24 gap
+    class z1,z4,z7,z10,z13,z16,z19,z22 lbl
+```
+
+Blue = the marker that starts top-left · green = the marker that starts
+top-right; dark cells are the marker-less corners.
 
 The transform is **per cluster**, not per texture: neighbouring clusters may orient
 the same texture differently, so tiling is not required to line up across cluster
@@ -543,22 +457,6 @@ Per-cluster `UInt32`. The bit layout is:
 | 20–23 | Owner team        | cluster owning team (0–15)             |
 | 24–25 | Build type        | cluster build/support type (0–3)       |
 | 26–31 | *(unused)*        | reserved / zero                        |
-
-**The 32 bits, laid out** (LSB → MSB):
-
-```mermaid
-packet
-    title: "Info word (u32, v3+) — bit layout"
-    0-3: "Tile[0] — texture index, layer 0"
-    4-7: "Tile[1] — layer 1"
-    8-11: "Tile[2] — layer 2"
-    12-15: "Tile[3] — layer 3"
-    16-19: "Visibility[0–3] — per-layer hint (recomputable, not authoritative)"
-    20-23: "Owner team (0–15)"
-    24-25: "Build type (0–3)"
-    26-31: "reserved / zero"
-```
-
 
 Library accessors: `GetTextureLayer`, `GetClusterVisibility`, `GetClusterOwnerTeam`,
 `GetClusterBuildType`, `SetTextureLayer` (`TerFile.cs`).
