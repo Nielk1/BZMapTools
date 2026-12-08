@@ -33,7 +33,7 @@ data:
 | 6       | BZCC     | 16×16        | reads directly (per-value compressed)       | 16×16 per cluster     |
 
 **File-level overview** — a `.ter` file is a (header-less or headed) sequence of
-fixed-layout clusters (byte offsets shown):
+fixed-layout clusters (each version's block layout and sizes are tabulated in §3):
 
 > Clusters are stored **row-major** — outer loop over the Z axis, inner loop over X
 > (left → right across each row, then down the rows) — see `ReadData` / `WriteData`
@@ -71,7 +71,7 @@ out of scope for this library.
 | **v0**  | *No header at all.* No magic, no version, no bounds. The map size is derived from the file length (each v0 cluster is exactly **254** bytes). |
 | **v1–v6**| `UInt32 magic = 0x52524554` (file bytes read as `'T' 'E' 'R' 'R'`) · `UInt32 version` · `Int16 GridMinX` · `Int16 GridMinZ` · `Int16 GridMaxX` · `Int16 GridMaxZ` |
 
-> The byte layout is shown in the §1 file-level packet diagram (20 bytes, little-endian).
+> **16 bytes** total, little-endian: `UInt32` (4) + `UInt32` (4) + 4 × `Int16` (8).
 
 
 > BZCC writes this magic as the C multi-char constant **`'RRET'`**, which equals
@@ -107,11 +107,12 @@ Legend:
 **F** v5+ truncate flags,  
 **LC** LayerConfig.
 
-**How to read the packet diagrams** (one per version below): boxes are on-disk blocks
-in file order; the range numbers are **byte offsets** within the cluster. A box with no
-annotation is read and used by BZCC. Annotated boxes: "BZCC regenerates / BZ2 suspected"
-= BZCC skips it and recomputes it from the heightfield, while the original BZ2 is
-**suspected** to load and use it; "skipped, unused" = BZCC does not use it at all.
+**How to read the version tables** (one per version below): the `#` column is the
+block's position in file order and the block letters are defined in the legend above.
+The **BZCC (load)** column: a block marked "**skipped** (BZCC regenerates; BZ2
+suspected loaded)" is skipped by BZCC, which recomputes it from the heightfield,
+while the original BZ2 is **suspected** to load and use it; a block marked
+"**skipped** (unused by BZCC)" is never read by BZCC at all.
 
 ### v0 (BZ2, 4×4, expanded 5×5 blocks)
 
@@ -198,7 +199,7 @@ annotation is read and used by BZCC. Annotated boxes: "BZCC regenerates / BZ2 su
 > v4 has **no** truncate flags and **no** LayerConfig. Cell **is** read (not
 > regenerated) from v4 onward.
 
-> v4 cluster total: **2 816 B**.
+> v4 cluster total: **2 820 B** (1024 height + 768 color + 768 alpha + 256 cell + 4 info).
 
 ### v5 (BZCC, 16×16, per-value compressed)
 
