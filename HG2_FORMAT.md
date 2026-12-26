@@ -1,6 +1,6 @@
-﻿# Battlezone 98 Rally `.hg2` Zoned Height Format
+﻿# Battlezone 98 Redux `.hg2` Zoned Height Format
 
-A BZ98R (Battlezone: 98 Rally / BZ98R re-release) zoned height file `<name>.HG2`. It is
+A BZ98R (Battlezone 98 Redux / BZ1 re-release) zoned height file `<name>.HG2`. It is
 the header-framed sibling of the header-less BZ1 `.HGT` file: a fixed **12-byte header**
 followed by a flat run of 16-bit elevation samples, one zone per cell.
 
