@@ -318,37 +318,18 @@ neighbour, so those clamp to the cluster's own last valid vertex (col 3 / row 3)
 **The v5/v6 parse flow** — for each data block, the flag bit decides between the full
 16×16 block and a single uniform value:
 
-```mermaid
-flowchart TD
-    F["F — 1 B truncate flags (a set bit ⇒ the full 16×16 block follows)"] --> D0{"bit 0 (height)?"}
-    D0 -- "set" --> H1["H: 256 × f32 = 1024 B"]
-    D0 -- "clear" --> H0["H: 1 × f32 (uniform) = 4 B"]
-    H1 --> D1{"bit 1 (color)?"}
-    H0 --> D1
-    D1 -- "set" --> C1["C: 256 × RGB = 768 B"]
-    D1 -- "clear" --> C0["C: 1 × RGB = 3 B"]
-    C1 --> D2{"bit 2 (A₁)?"}
-    C0 --> D2
-    D2 -- "set" --> A1f["A₁: 256 × u8 = 256 B"]
-    D2 -- "clear" --> A1u["A₁: 1 × u8 (uniform) = 1 B"]
-    A1f --> D3{"bit 3 (A₂)?"}
-    A1u --> D3
-    D3 -- "set" --> A2f["A₂: 256 × u8 = 256 B"]
-    D3 -- "clear" --> A2u["A₂: 1 × u8 (uniform) = 1 B"]
-    A2f --> D4{"bit 4 (A₃)?"}
-    A2u --> D4
-    D4 -- "set" --> A3f["A₃: 256 × u8 = 256 B"]
-    D4 -- "clear" --> A3u["A₃: 1 × u8 (uniform) = 1 B"]
-    A3f --> D5{"bit 5 (cell)?"}
-    A3u --> D5
-    D5 -- "set" --> CLf["CL: 256 × u8 = 256 B"]
-    D5 -- "clear" --> CLu["CL: 1 × u8 (uniform) = 1 B"]
-    CLf --> I["I — info word (4 B)"]
-    CLu --> I
-    classDef data fill:#14351f,stroke:#3fb950,color:#fff
-    classDef meta fill:#14263f,stroke:#58a6ff,color:#fff
-    class H1,H0,C1,C0,A1f,A1u,A2f,A2u,A3f,A3u,CLf,CLu data
-    class F,I meta
+```text
+F = read_u8()                      # truncate flags: a SET bit means the full 16x16 block follows
+
+H = (F & 0x01) ? read(256 * f32)   # bit 0 (height): 1024 B full, or 1 f32 uniform (4 B)
+C = (F & 0x02) ? read(256 * RGB)   # bit 1 (color):   768 B full, or 1 RGB uniform (3 B)
+A1 = (F & 0x04) ? read(256 * u8)   # bit 2 (alpha1):  256 B full, or 1 u8 uniform (1 B)
+A2 = (F & 0x08) ? read(256 * u8)   # bit 3 (alpha2):  256 B full, or 1 u8 uniform (1 B)
+A3 = (F & 0x10) ? read(256 * u8)   # bit 4 (alpha3):  256 B full, or 1 u8 uniform (1 B)
+CL = (F & 0x20) ? read(256 * u8)   # bit 5 (cell):    256 B full, or 1 u8 uniform (1 B)
+
+I = read_u32()                      # cluster info word (4 B)
+LC = (Version >= 6 && (F & 0x40) == 0) ? read(4 * u8) : zero   # v6 LayerConfig; see bit 6 below
 ```
 
 
@@ -544,27 +525,34 @@ treats them differently across versions:
 | **Build type / support** | BZCC: recomputed for a cluster when its terrain changes; the stored Info build bits (v3+) are the on-disk record. |
 | **Mesh / index buffers / LOD** | Always rebuilt — never stored. |
 
-**BZCC's load pipeline for one cluster**, drawn as decisions:
+**BZCC's load pipeline for one cluster**, as an if-chain:
 
-```mermaid
-flowchart TD
-    S["load cluster"] --> H["heights — always read (source of truth)"]
-    H --> N["normals — BZCC: v0–v3 stored block skipped (regenerated) · v4–v6 no block; BZ2: v0–v3 suspected loaded"]
-    N --> CO["color — read · v0–v2: skip the A₀ slot first"]
-    CO --> TL{"tile source"}
-    TL -- "v0–v2" --> T2["4 Tile bytes → low nybbles → Info"]
-    TL -- "v3+" --> T3["Info word (v5+/v6: after F flags)"]
-    T2 --> CL{"cell types"}
-    T3 --> CL
-    CL -- "v0" --> C0["absent"]
-    CL -- "v1–v3 (BZ2-family)" --> C1["BZCC: stored bytes skipped → regenerated · BZ2: suspected loaded"]
-    CL -- "v4–v6 (BZCC)" --> C2["stored bytes read (trusted)"]
-    classDef live fill:#14351f,stroke:#3fb950,color:#fff
-    classDef regen fill:#3d1512,stroke:#f85149,color:#fff
-    classDef meta fill:#14263f,stroke:#58a6ff,color:#fff
-    class H,CO,C2 live
-    class N,C1 regen
-    class T2,T3,C0 meta
+```text
+load_cluster():
+    heights = always_read()                 # source of truth
+
+    # normals: BZCC regenerates them; the stored v0-v3 block is skipped.
+    #          (v4-v6 have no normal block; BZ2 suspected loads v0-v3.)
+    if Version <= 3: skip_stored_normals()
+    normals = regenerate_from_heights()
+
+    color = read()                          # v0-v2: skip the A0 slot first
+    if Version <= 2: skip_A0_slot()
+
+    # tile source
+    if Version <= 2:
+        tile = read_4_bytes() -> low nybbles -> Info
+    else:
+        tile = read_info_word()               # v5+/v6: after the F flags
+
+    # cell types
+    if Version == 0:
+        cell = absent
+    elif Version <= 3:                        # BZ2-family
+        if BZCC: skip_stored_cells(); cell = regenerate()
+        else:     cell = read()                 # BZ2 suspected loads them
+    else:                                       # v4-v6 (BZCC)
+        cell = read()                           # trusted on load
 ```
 
 

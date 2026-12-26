@@ -94,6 +94,13 @@ public abstract class TerFileBase
         this.GridMaxZ = gridMaxZ;
 
         ColorMap = new Color24[Height, Width];
+        // Color24 is a record (reference type), so the array starts full of nulls and
+        // `default` would be null too. Fill it with a default black colour so that reading
+        // or writing an uninitialised map (e.g. a freshly-constructed file, or the
+        // uniform-colour compressed write path) does not hit a null reference.
+        for (int z = 0; z < Height; z++)
+            for (int x = 0; x < Width; x++)
+                ColorMap[z, x] = new Color24(0, 0, 0);
         Alpha = new byte[3][,]
         {
             new byte[Height, Width],
@@ -241,7 +248,7 @@ public abstract class TerFileBase
             for (int x = 0; x < Width; x += CLUSTER_SIZE)
             {
                 /* 0 1 2 3 4 5 6 */ // E - Extra, F - Extra Extra, X - Present, A/B - Alternates
-                /*           X X */ ReadClusterTruncateFlags(reader, out bool haveHeight, out bool haveColor, out bool haveAlpha1, out bool haveAlpha2, out bool haveAlpha3, out bool haveCell);
+                /*           X X */ ReadClusterTruncateFlags(reader, out bool haveHeight, out bool haveColor, out bool haveAlpha1, out bool haveAlpha2, out bool haveAlpha3, out bool haveCell, out bool haveLayerConfig);
                 /* E E E A A B B */ ReadClusterHeights(reader, x, y, !haveHeight);
                 /* E E E X X     */ ReadClusterNormals(reader, x, y);
                 /* E E E X X X X */ ReadClusterColors(reader, x, y, !haveColor);
@@ -252,12 +259,12 @@ public abstract class TerFileBase
                 /* X X X         */ ReadClusterTile(reader, x, y);
                 /* E F F X X X X */ ReadClusterCell(reader, x, y, !haveCell);
                 /*       X X X X */ ReadClusterInfo(reader, x, y);
-                /*             X */ ReadClusterLayerConfig(reader, x, y);
+                /*             X */ ReadClusterLayerConfig(reader, x, y, haveLayerConfig);
             }
         }
     }
 
-    protected void ReadClusterTruncateFlags(BinaryReader reader, out bool haveHeight, out bool haveColor, out bool haveAlpha1, out bool haveAlpha2, out bool haveAlpha3, out bool haveCell)
+    protected void ReadClusterTruncateFlags(BinaryReader reader, out bool haveHeight, out bool haveColor, out bool haveAlpha1, out bool haveAlpha2, out bool haveAlpha3, out bool haveCell, out bool haveLayerConfig)
     {
         haveHeight = true;
         haveColor  = true;
@@ -265,6 +272,7 @@ public abstract class TerFileBase
         haveAlpha2 = true;
         haveAlpha3 = true;
         haveCell   = true;
+        haveLayerConfig = true;
         if (Version >= 5)
         {
             byte CompressionData = reader.ReadByte();
@@ -274,6 +282,13 @@ public abstract class TerFileBase
             haveAlpha2 = (CompressionData & (1 << 3)) != 0;
             haveAlpha3 = (CompressionData & (1 << 4)) != 0;
             haveCell   = (CompressionData & (1 << 5)) != 0;
+            // Bit 6 (v6+) is the "skip LayerConfig" flag. The polarity is inverted
+            // versus the other truncate bits: a SET bit means the 4-byte LayerConfig
+            // block is OMITTED, and a CLEAR bit means it is present. Existing v6
+            // files leave it 0 (always include the LayerConfig), so this stays
+            // backwards-compatible. See MapCluster::LoadV5.
+            if (Version >= 6)
+                haveLayerConfig = (CompressionData & (1 << 6)) == 0;
         }
     }
     protected abstract void ReadClusterHeights(BinaryReader reader, int x, int y, bool compressed);
@@ -419,9 +434,17 @@ public abstract class TerFileBase
         UInt32 value = reader.ReadUInt32();
         Info[y / CLUSTER_SIZE, x / CLUSTER_SIZE] = value;
     }
-    protected void ReadClusterLayerConfig(BinaryReader reader, int x, int y)
+    protected void ReadClusterLayerConfig(BinaryReader reader, int x, int y, bool haveLayerConfig)
     {
         if (Version < 6) return; // only present in TER v6+
+        if (!haveLayerConfig)
+        {
+            // Bit 6 of the truncate flags asked us to skip the LayerConfig block;
+            // zero-fill it, exactly as MapCluster::LoadV5 does.
+            for (int layer = 0; layer < TILE_LAYERS; layer++)
+                LayerConfig[layer][y / CLUSTER_SIZE, x / CLUSTER_SIZE] = 0;
+            return;
+        }
         for (int layer = 0; layer < TILE_LAYERS; layer++)
         {
             byte value = reader.ReadByte();
@@ -494,6 +517,7 @@ public abstract class TerFileBase
     protected void WriteCluster(BinaryWriter writer, int x, int y)
     {
         bool haveHeight = true, haveColor = true, haveAlpha1 = true, haveAlpha2 = true, haveAlpha3 = true, haveCell = true;
+        bool skipLayerConfig = false;
 
         if (Version >= 5)
         {
@@ -513,6 +537,19 @@ public abstract class TerFileBase
                     if (Cell[y + cy, x + cx] != Cell[y, x]) haveCell = false;
                 }
 
+            // v6+: the LayerConfig block can be omitted when every per-layer value for
+            // this cluster is zero (the common case, since LayerConfig is usually left
+            // defaulted). Bit 6 carries this "skip" flag with INVERTED polarity versus
+            // the other truncate bits: a SET bit means the block is omitted. Existing
+            // v6 files leave it 0 (always include the block), so this stays compatible.
+            // See MapCluster::SaveV5 in the BZ2 source.
+            if (Version >= 6)
+            {
+                skipLayerConfig = true;
+                for (int layer = 0; layer < TILE_LAYERS && skipLayerConfig; layer++)
+                    if (LayerConfig[layer][y / CLUSTER_SIZE, x / CLUSTER_SIZE] != 0) skipLayerConfig = false;
+            }
+
             // A set bit means the full block follows (i.e. the value is NOT collapsed to
             // a single entry) -- matching the reader's ReadClusterTruncateFlags.
             byte flags = 0;
@@ -522,13 +559,15 @@ public abstract class TerFileBase
             if (!haveAlpha2) flags |= 0x08;
             if (!haveAlpha3) flags |= 0x10;
             if (!haveCell) flags |= 0x20;
+            if (skipLayerConfig) flags |= 0x40;
             writer.Write(flags);
         }
 
         bool single = Version >= 5;
         WriteClusterData(writer, x, y,
             single && haveHeight, single && haveColor,
-            single && haveAlpha1, single && haveAlpha2, single && haveAlpha3, single && haveCell);
+            single && haveAlpha1, single && haveAlpha2, single && haveAlpha3, single && haveCell,
+            skipLayerConfig);
     }
 
     /// <summary>Whether every height value in the cluster equals the cluster's origin value (enables v5+ single-value storage).</summary>
@@ -536,7 +575,8 @@ public abstract class TerFileBase
 
     protected void WriteClusterData(BinaryWriter writer, int x, int y,
         bool compressedHeight, bool compressedColor,
-        bool compressedAlpha1, bool compressedAlpha2, bool compressedAlpha3, bool compressedCell)
+        bool compressedAlpha1, bool compressedAlpha2, bool compressedAlpha3, bool compressedCell,
+        bool skipLayerConfig)
     {
         if (Version < 3)
         {
@@ -575,7 +615,7 @@ public abstract class TerFileBase
         /* E E E X X X X */ WriteClusterAlpha(writer, x, y, 3, compressedAlpha3);
         /*       X X X X */ WriteClusterCell(writer, x, y, compressedCell);
         /*       X X X X */ WriteClusterInfo(writer, x, y);
-        /*             X */ WriteClusterLayerConfig(writer, x, y);
+        /*             X */ WriteClusterLayerConfig(writer, x, y, skipLayerConfig);
     }
 
     /// <summary>Writes the cluster's height block (type- and version-specific).</summary>
@@ -677,9 +717,10 @@ public abstract class TerFileBase
         writer.Write(Info[y / CLUSTER_SIZE, x / CLUSTER_SIZE]);
     }
 
-    protected void WriteClusterLayerConfig(BinaryWriter writer, int x, int y)
+    protected void WriteClusterLayerConfig(BinaryWriter writer, int x, int y, bool skipLayerConfig)
     {
         if (Version < 6) return; // only present in TER v6+
+        if (skipLayerConfig) return; // bit 6 of the truncate flags asked us to omit the block
         for (int layer = 0; layer < TILE_LAYERS; layer++)
             writer.Write(LayerConfig[layer][y / CLUSTER_SIZE, x / CLUSTER_SIZE]);
     }
