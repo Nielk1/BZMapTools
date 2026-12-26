@@ -40,10 +40,9 @@ exposes:
   atmosphere subsystems — sky/fog/bolt/dome/stars/water — whose exact layout is not
   recoverable from the samples alone, so they are surfaced verbatim).
 
-> **Note:** the engine removed the `.ATM` reader when `.SKY` replaced it (see the
-> `SKY_INFO_OLD` / `RainInfoOld` / `BOLT_INFO_OLD` structs in `LocalFog.h`, marked
-> "REMOVE THIS STRUCTURE WHEN ALL THE ATM FILES ARE KILLED"). The record layout above was
-> reverse-engineered from the sample files; only record 0 (`RainInfoOld`) is fully decoded.
+> **Note:** the engine removed the `.ATM` reader when `.SKY` replaced it. The record layout
+> above was reverse-engineered from the sample files; only record 0 (`RainInfoOld`) is fully
+> decoded because it matches a data structure used by some `.SKY` files.
 
 ### Record 0 is a composite of four particle-system descriptors
 
@@ -76,10 +75,9 @@ content of the pair lives in record 0 (particles) and, in the `.SKY`, in the sep
 `DOME` / `RAIN` / `SPLT` / `FOG ` / `MIRR` / `STAR` / `SPRT` / `WATR` / `BOLT` / `ENV_`
 chunks.
 
-> **Note:** the engine removed the `.ATM` reader when `.SKY` replaced it (see the
-> `SKY_INFO_OLD` / `RainInfoOld` / `BOLT_INFO_OLD` structs in `LocalFog.h`, marked
-> "REMOVE THIS STRUCTURE WHEN ALL THE ATM FILES ARE KILLED"). The record layout above was
-> reverse-engineered from the sample files; only record 0 (`RainInfoOld`) is fully decoded.
+> **Note:** the engine removed the `.ATM` reader when `.SKY` replaced it. The record layout
+> above was reverse-engineered from the sample files; only record 0 (`RainInfoOld`) is fully
+> decoded because it matches a data structure used by some `.SKY` files.
 
 ## Chunked `.SKY` container
 
