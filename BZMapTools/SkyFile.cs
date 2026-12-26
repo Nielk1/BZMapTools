@@ -115,7 +115,7 @@ public static class SkyChunkTags
     /// <summary><c>'FLAG'</c> — sky flags.</summary>
     public const int Flag = 4;
     /// <summary><c>'EMOD'</c> — the environment/dome module.</summary>
-    public const int Emod = 5;
+    public const int Dome = 5;
     /// <summary><c>'RAIN'</c> — the rain particle block.</summary>
     public const int Rain = 6;
     /// <summary><c>'SPLT'</c> — the splash particle block.</summary>
@@ -345,7 +345,7 @@ public sealed class SkyFile
         if (forward == FourC('S', 'K', 'Y', '1') || reversed == FourC('S', 'K', 'Y', '1')) return SkyChunkTags.SkyInfo;
         if (forward == FourC('S', 'K', 'Y', ' ') || reversed == FourC('S', 'K', 'Y', ' ')) return SkyChunkTags.SkyInfoOld;
         if (forward == FourC('F', 'L', 'A', 'G') || reversed == FourC('F', 'L', 'A', 'G')) return SkyChunkTags.Flag;
-        if (forward == FourC('E', 'M', 'O', 'D') || reversed == FourC('E', 'M', 'O', 'D')) return SkyChunkTags.Emod;
+        if (forward == FourC('E', 'M', 'O', 'D') || reversed == FourC('E', 'M', 'O', 'D')) return SkyChunkTags.Dome;
         if (forward == FourC('R', 'A', 'I', 'N') || reversed == FourC('R', 'A', 'I', 'N')) return SkyChunkTags.Rain;
         if (forward == FourC('S', 'P', 'L', 'T') || reversed == FourC('S', 'P', 'L', 'T')) return SkyChunkTags.Splt;
         if (forward == FourC('S', 'T', 'A', 'R') || reversed == FourC('S', 'T', 'A', 'R')) return SkyChunkTags.Star;
@@ -453,7 +453,7 @@ public sealed class SkyFile
                 case SkyChunkTags.SkyInfoOld:
                     if (payload.Length >= 4) file.Data.InfoOld = ReadSkyInfo(payload);
                     break;
-                case SkyChunkTags.Emod:
+                case SkyChunkTags.Dome:
                     file.Data.Dome = ParseDomeInfo(payload);
                     break;
                 case SkyChunkTags.Rain:

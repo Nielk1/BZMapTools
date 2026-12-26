@@ -20,7 +20,7 @@ series. Each format is parsed by a dedicated class and documented in its own Mar
 The zoned terrain companion files (HGT / MAT / LGT / HG2) share a common `ZoneFile<T>`
 generic base (`ZoneFile.cs`).
 
-> **BZN files are intentionally omitted.** The BZN archive format is handled by the far more
+> **BZN files are intentionally omitted.** The BZN Map format is handled by the far more
 > complex [BZNTools](https://github.com/Nielk1/BZNTools), so this library does not duplicate
 > its documentation or parsers.
 
