@@ -315,6 +315,15 @@ neighbour, so those clamp to the cluster's own last valid vertex (col 3 / row 3)
   when a whole cluster has a constant height/color/alpha/cell, a single value is stored
   instead of 16×16. The library both reads and writes this.
 
+  > **Opting out per data set:** the writer accepts an optional `TerCompressionDisable`
+  > flags parameter (`Write(path, flags)` / `Write(stream, flags)` / `WriteToBytes(flags)`).
+  > Each set bit disables that data set's uniform-block compression, so its truncate bit is
+  > always written as if the block were non-uniform (and the full block always emitted),
+  > even when the cluster's data is uniform. `TerCompressionDisable.LayerConfig` forces the
+  > inverted bit 6 clear and always writes the 4 LayerConfig bytes — useful for producing v6
+  > files loadable by engines predating the `skipLayerConfig` fix. `None` (the default) keeps
+  > the normal optimization for everything; `All` disables it for all seven data sets.
+
 **The v5/v6 parse flow** — for each data block, the flag bit decides between the full
 16×16 block and a single uniform value:
 

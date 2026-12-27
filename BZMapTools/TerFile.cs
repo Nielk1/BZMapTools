@@ -17,6 +17,41 @@ public enum CellType : byte
 }
 
 /// <summary>
+/// Per-data-set toggles for the v5+ "optimal storage" scheme, where each cluster's
+/// truncate-flag bit records whether its block collapsed to a single uniform value.
+/// When a data set is <b>disabled</b> here, its compression is always bypassed:
+/// the truncate bit is written as if the data could never be collapsed (a SET bit,
+/// so the full 16x16 block is always written -- note bit 6 for the layer config is
+/// inverted versus the others, so disabling it writes the bit as CLEAR and always
+/// emits the 4 LayerConfig bytes), even when every value in the cluster happens to
+/// be uniform. Use this to produce files that stay loadable by engines predating a
+/// given optimization (for example, writing the LayerConfig block unconditionally
+/// for v6 files that must run on a build without the <c>skipLayerConfig</c> fix).
+/// </summary>
+[Flags]
+public enum TerCompressionDisable
+{
+    /// <summary>Allow the normal per-cluster optimization for every data set (the default).</summary>
+    None = 0,
+    /// <summary>Always write the full height block; never collapse it to a single value.</summary>
+    Height = 1 << 0,
+    /// <summary>Always write the full color block; never collapse it to a single color.</summary>
+    Color = 1 << 1,
+    /// <summary>Always write the full alpha block for layer 1; never collapse it.</summary>
+    Alpha1 = 1 << 2,
+    /// <summary>Always write the full alpha block for layer 2; never collapse it.</summary>
+    Alpha2 = 1 << 3,
+    /// <summary>Always write the full alpha block for layer 3; never collapse it.</summary>
+    Alpha3 = 1 << 4,
+    /// <summary>Always write the full cell block; never collapse it to a single cell type.</summary>
+    Cell = 1 << 5,
+    /// <summary>Always write the 4 LayerConfig bytes for v6; never set the skip bit.</summary>
+    LayerConfig = 1 << 6,
+    /// <summary>Disable the optimization for every data set above.</summary>
+    All = Height | Color | Alpha1 | Alpha2 | Alpha3 | Cell | LayerConfig,
+}
+
+/// <summary>
 /// Common base for Battlezone TER files (BZ2 v0-3 and BZCC v4+). Reading is stream-
 /// based: any Stream may be supplied and the reader does not dispose it (the caller
 /// owns its lifetime). The header (magic, version, grid bounds) is always plain
@@ -37,6 +72,14 @@ public abstract class TerFileBase
     /// <see cref="OpenClusterStream"/>.
     /// </summary>
     private const uint CompressionFlag = 0x80000000u;
+
+    /// <summary>
+    /// Opt-out mask supplied to the current <see cref="Write(Stream, TerCompressionDisable)"/>
+    /// call; reset to <see cref="TerCompressionDisable.None"/> once writing finishes. A set
+    /// bit forces the corresponding data set's truncate-flag bit to always behave as if
+    /// the data were not uniform (see <see cref="TerCompressionDisable"/>).
+    /// </summary>
+    private TerCompressionDisable _disabledCompression = TerCompressionDisable.None;
 
     #region Properties
     public abstract int CLUSTER_SIZE { get; }
@@ -461,11 +504,30 @@ public abstract class TerFileBase
         Write(stream);
     }
 
+    /// <summary>Writes this TER file to disk (creating or replacing the file), disabling the
+    /// per-data-set optimal-storage optimizations named by <paramref name="disable"/>. See
+    /// <see cref="TerCompressionDisable"/>. The flags only affect v5+ truncate-flag blocks.</summary>
+    public void Write(string filePath, TerCompressionDisable disable)
+    {
+        using var stream = File.Create(filePath);
+        Write(stream, disable);
+    }
+
     /// <summary>Writes this TER file to a byte array and returns it.</summary>
     public byte[] WriteToBytes()
     {
         using var stream = new MemoryStream();
         Write(stream);
+        return stream.ToArray();
+    }
+
+    /// <summary>Writes this TER file to a byte array and returns it, disabling the
+    /// per-data-set optimal-storage optimizations named by <paramref name="disable"/>. See
+    /// <see cref="TerCompressionDisable"/>. The flags only affect v5+ truncate-flag blocks.</summary>
+    public byte[] WriteToBytes(TerCompressionDisable disable)
+    {
+        using var stream = new MemoryStream();
+        Write(stream, disable);
         return stream.ToArray();
     }
 
@@ -475,24 +537,40 @@ public abstract class TerFileBase
     /// The header (magic, version, grid bounds) is plain bytes when present; version
     /// 0 files have no header at all.
     /// </summary>
-    public void Write(Stream stream)
+    public void Write(Stream stream) => Write(stream, TerCompressionDisable.None);
+
+    /// <summary>
+    /// Writes this TER file to an arbitrary Stream, disabling the per-data-set optimal-storage
+    /// optimizations named by <paramref name="disable"/> (see <see cref="TerCompressionDisable"/>).
+    /// The stream is treated purely as a byte sink and is NOT disposed by this method (the caller
+    /// owns its lifetime). The flags only affect v5+ truncate-flag blocks.
+    /// </summary>
+    public void Write(Stream stream, TerCompressionDisable disable)
     {
         if (stream == null) throw new ArgumentNullException(nameof(stream));
 
-        using var writer = NewWriter(stream);
-
-        // Version 0 TER files have no header (no magic, version, or grid bounds).
-        if (Version > 0)
+        _disabledCompression = disable;
+        try
         {
-            writer.Write((UInt32)0x52524554u); // 'TERR'
-            writer.Write(Version);
-            writer.Write(GridMinX);
-            writer.Write(GridMinZ);
-            writer.Write(GridMaxX);
-            writer.Write(GridMaxZ);
-        }
+            using var writer = NewWriter(stream);
 
-        WriteData(writer);
+            // Version 0 TER files have no header (no magic, version, or grid bounds).
+            if (Version > 0)
+            {
+                writer.Write((UInt32)0x52524554u); // 'TERR'
+                writer.Write(Version);
+                writer.Write(GridMinX);
+                writer.Write(GridMinZ);
+                writer.Write(GridMaxX);
+                writer.Write(GridMaxZ);
+            }
+
+            WriteData(writer);
+        }
+        finally
+        {
+            _disabledCompression = TerCompressionDisable.None;
+        }
     }
 
     private static BinaryWriter NewWriter(Stream stream)
@@ -516,25 +594,30 @@ public abstract class TerFileBase
     /// </summary>
     protected void WriteCluster(BinaryWriter writer, int x, int y)
     {
-        bool haveHeight = true, haveColor = true, haveAlpha1 = true, haveAlpha2 = true, haveAlpha3 = true, haveCell = true;
+        bool uniformHeight;
+        bool uniformColor = true;
+        bool uniformAlpha1 = true;
+        bool uniformAlpha2 = true;
+        bool uniformAlpha3 = true;
+        bool uniformCell = true;
         bool skipLayerConfig = false;
 
         if (Version >= 5)
         {
-            haveHeight = IsHeightUniform(x, y);
+            uniformHeight = IsHeightUniform(x, y);
 
             Color24 c = ColorMap[y, x];
-            for (int cy = 0; cy < CLUSTER_SIZE && haveColor; cy++)
+            for (int cy = 0; cy < CLUSTER_SIZE && uniformColor; cy++)
                 for (int cx = 0; cx < CLUSTER_SIZE; cx++)
-                    if (ColorMap[y + cy, x + cx] != c) { haveColor = false; break; }
+                    if (ColorMap[y + cy, x + cx] != c) { uniformColor = false; break; }
 
             for (int cy = 0; cy < CLUSTER_SIZE; cy++)
                 for (int cx = 0; cx < CLUSTER_SIZE; cx++)
                 {
-                    if (Alpha[0][y + cy, x + cx] != Alpha[0][y, x]) haveAlpha1 = false;
-                    if (Alpha[1][y + cy, x + cx] != Alpha[1][y, x]) haveAlpha2 = false;
-                    if (Alpha[2][y + cy, x + cx] != Alpha[2][y, x]) haveAlpha3 = false;
-                    if (Cell[y + cy, x + cx] != Cell[y, x]) haveCell = false;
+                    if (Alpha[0][y + cy, x + cx] != Alpha[0][y, x]) uniformAlpha1 = false;
+                    if (Alpha[1][y + cy, x + cx] != Alpha[1][y, x]) uniformAlpha2 = false;
+                    if (Alpha[2][y + cy, x + cx] != Alpha[2][y, x]) uniformAlpha3 = false;
+                    if (Cell[y + cy, x + cx] != Cell[y, x]) uniformCell = false;
                 }
 
             // v6+: the LayerConfig block can be omitted when every per-layer value for
@@ -550,23 +633,47 @@ public abstract class TerFileBase
                     if (LayerConfig[layer][y / CLUSTER_SIZE, x / CLUSTER_SIZE] != 0) skipLayerConfig = false;
             }
 
+            // Opt-out toggles (see TerCompressionDisable): a disabled data set always
+            // behaves as if it could NOT be collapsed, regardless of its actual content
+            // -- the truncate bit is written accordingly (SET for the others, CLEAR for
+            // the inverted layer-config bit) and the full block is always emitted.
+            if (_disabledCompression.HasFlag(TerCompressionDisable.Height)) uniformHeight = false;
+            if (_disabledCompression.HasFlag(TerCompressionDisable.Color)) uniformColor = false;
+            if (_disabledCompression.HasFlag(TerCompressionDisable.Alpha1)) uniformAlpha1 = false;
+            if (_disabledCompression.HasFlag(TerCompressionDisable.Alpha2)) uniformAlpha2 = false;
+            if (_disabledCompression.HasFlag(TerCompressionDisable.Alpha3)) uniformAlpha3 = false;
+            if (_disabledCompression.HasFlag(TerCompressionDisable.Cell)) uniformCell = false;
+            if (_disabledCompression.HasFlag(TerCompressionDisable.LayerConfig)) skipLayerConfig = false;
+
             // A set bit means the full block follows (i.e. the value is NOT collapsed to
             // a single entry) -- matching the reader's ReadClusterTruncateFlags.
             byte flags = 0;
-            if (!haveHeight) flags |= 0x01;
-            if (!haveColor) flags |= 0x02;
-            if (!haveAlpha1) flags |= 0x04;
-            if (!haveAlpha2) flags |= 0x08;
-            if (!haveAlpha3) flags |= 0x10;
-            if (!haveCell) flags |= 0x20;
+            if (!uniformHeight) flags |= 0x01;
+            if (!uniformColor) flags |= 0x02;
+            if (!uniformAlpha1) flags |= 0x04;
+            if (!uniformAlpha2) flags |= 0x08;
+            if (!uniformAlpha3) flags |= 0x10;
+            if (!uniformCell) flags |= 0x20;
             if (skipLayerConfig) flags |= 0x40;
             writer.Write(flags);
         }
+        else
+        {
+            // Compression flags are used when writing data without double checking version
+            // Ensure they are disabled when dealing with versions that can't compress
+            uniformHeight = false;
+            uniformColor = false;
+            uniformAlpha1 = false;
+            uniformAlpha2 = false;
+            uniformAlpha3 = false;
+            uniformCell = false;
+            skipLayerConfig = false;
+        }
 
-        bool single = Version >= 5;
         WriteClusterData(writer, x, y,
-            single && haveHeight, single && haveColor,
-            single && haveAlpha1, single && haveAlpha2, single && haveAlpha3, single && haveCell,
+            uniformHeight, uniformColor,
+            uniformAlpha1, uniformAlpha2, uniformAlpha3,
+            uniformCell,
             skipLayerConfig);
     }
 

@@ -374,6 +374,92 @@ public class BinaryFormatTests
         return ter;
     }
 
+    // ---- TerCompressionDisable (per-data-set opt-out of the v5+ optimal storage) ----------
+    //
+    // The writer's truncate flags use inverted polarity per data set: a SET bit normally means
+    // the block is collapsed to one value (bit 6, LayerConfig, means "omitted"; bits 0-5 mean
+    // "full block follows" — see WriteCluster). A disabled data set always writes as if it
+    // could never be collapsed, even when the data is perfectly uniform.
+
+    /// <summary>Reads the per-cluster truncate-flag bytes back out of a serialized v5+ file.
+    /// The header (v4+) is 16 bytes and every cluster block starts with its 1 flag byte;
+    /// the block stride is derived from the total file length so the test does not depend
+    /// on the collapsed/raw block sizes.</summary>
+    private static byte[] ReadClusterTruncateFlags(byte[] bytes, uint version, int clusterCols)
+    {
+        int header = version == 0 ? 0 : 16;
+        int block = (bytes.Length - header) / (clusterCols * clusterCols);
+        var flags = new byte[clusterCols * clusterCols];
+        for (int cluster = 0; cluster < flags.Length; cluster++)
+            flags[cluster] = bytes[header + cluster * block];
+        return flags;
+    }
+
+    [Fact]
+    public void TerCompressionDisable_DisableAll_ForcesAllTruncateBitsRaw()
+    {
+        // Uniform data (all heights 1.0, no LayerConfig) would normally collapse everywhere:
+        // flags 0x3F on v5 and 0x7F on v6. Disabling everything must write the uncompressed
+        // polarity for every data set: bits 0-5 SET (full block), bit 6 CLEAR (always include).
+        var ter = MakeV6Ter(6, setLayerConfig: false);
+        var flags = ReadClusterTruncateFlags(ter.WriteToBytes(TerCompressionDisable.All), 6, 2);
+        Assert.All(flags, f => Assert.Equal((byte)0x3F, f));
+    }
+
+    [Fact]
+    public void TerCompressionDisable_DisableLayerConfig_ForcesBit6ClearAndAlwaysWritesBlock()
+    {
+        // Only bit 6 differs from the default v6 write: bits 0-5 stay 0 (collapsed) and bit 6
+        // is forced to 0 so the 4 LayerConfig bytes are always emitted -- the pre-fix layout
+        // that engines without the skipLayerConfig fix can still load.
+        var ter = MakeV6Ter(6, setLayerConfig: false);
+        var withSkip = ter.WriteToBytes();
+        var withoutSkip = ter.WriteToBytes(TerCompressionDisable.LayerConfig);
+
+        var flags = ReadClusterTruncateFlags(withoutSkip, 6, 2);
+        Assert.All(flags, f => Assert.Equal((byte)0x00, f)); // skip bit cleared, others collapsed
+        // Each cluster gains exactly its 4 LayerConfig bytes.
+        Assert.Equal(withSkip.Length + 4 * 2 * 2, withoutSkip.Length);
+
+        // Round-trips with identical content.
+        var read = (BZCCTerFile)TerFileBase.Read(withoutSkip);
+        Assert.Equal(ter.HeightMap[0, 0], read.HeightMap[0, 0]);
+        Assert.Equal((byte)0, read.LayerConfig[0][0, 0]);
+    }
+
+    [Fact]
+    public void TerCompressionDisable_DisableHeight_WritesFullHeightBlock()
+    {
+        // Uniform heights normally collapse to a single float (truncate bit SET = "full block
+        // omitted"); disabling the height optimization writes the bit as if the data were
+        // non-uniform (SET again, meaning the full block follows) plus the full 256-float
+        // block per cluster.
+        var ter = MakeV6Ter(6, setLayerConfig: false);
+        var defaultBytes = ter.WriteToBytes();
+        var heightRaw = ter.WriteToBytes(TerCompressionDisable.Height);
+
+        var flags = ReadClusterTruncateFlags(heightRaw, 6, 2);
+        Assert.All(flags, f => Assert.Equal((byte)0x41, f)); // height bit forced to "full block", bit 6 set (LayerConfig omitted)
+        // Each of the 4 clusters gains a full 1024-byte height block in place of the 4-byte
+        // collapsed one.
+        Assert.Equal(defaultBytes.Length + 4 * (1024 - 4), heightRaw.Length);
+    }
+
+    [Fact]
+    public void TerCompressionDisable_None_MatchesDefaultWrite()
+    {
+        var ter = MakeV6Ter(6, setLayerConfig: false);
+        Assert.Equal(ter.WriteToBytes(), ter.WriteToBytes(TerCompressionDisable.None));
+    }
+
+    [Fact]
+    public void TerCompressionDisable_AppliesOnlyToV5Plus()
+    {
+        // The flags have no effect on v0-v3 (no truncate flags exist there).
+        var ter = new BZ2TerFile(3, 0, 0, 16, 16);
+        Assert.Equal(ter.WriteToBytes(), ter.WriteToBytes(TerCompressionDisable.All));
+    }
+
     [Fact]
     public void Ter_V6_ZeroLayerConfig_SetsSkipBit_AndOmitsBlock()
     {
