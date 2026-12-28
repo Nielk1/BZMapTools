@@ -66,7 +66,7 @@ public sealed class WatFile
     /// <summary>The fixed size of a version-5 <c>WATER_LAYER_HEADER</c> record (bytes).</summary>
     public const int LayerHeaderSize = 96;
 
-    private const uint MagicRtaw = 0x57415452u;   // 'RTAW' little-endian (0x52,0x54,0x41,0x57)
+    private const uint MagicRtaw = 0x57415452u;   // 'WATR' big-endian
     private const uint MagicWatNul = 0x00544157u; // 'WAT\0' little-endian
 
     /// <summary>The file version the header declares (0 for header-less files).</summary>

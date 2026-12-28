@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Text;
+using Bz2AtmFile;
 using Bz2SkyFile;
 using Bz2TerFile;
 using Bz2WatFile;
@@ -219,7 +220,7 @@ public class BinaryFormatTests
         var written = sky.ToBytes();
 
         Assert.Equal(original, written);
-        Assert.Equal(8 + 6 * SkyFile.AtmRecordSize, written.Length);
+        Assert.Equal(2720, written.Length);
     }
 
     // ---- Zone files (HGT / HG2 / MAT / LGT) --------------------------------------------------
@@ -500,51 +501,36 @@ public class BinaryFormatTests
         Assert.Equal(4, withoutSkip.Length - withSkip.Length);
     }
 
-    // ---- Legacy BZ2 .ATM (naked fixed-size record container) -----------------------------------
+    // ---- Legacy BZ2 .ATM (raw dump of the engine's live atmosphere globals) --------------------------
     //
-    // The .ATM file is the pre-.SKY atmosphere format: an 8-byte header (declared file size +
-    // version) followed by a sequence of 452-byte fixed-size records. The first record is the
-    // engine's RainInfoOld. The samples in test/ATM are all exactly 8 + 6*452 = 2720 bytes.
+    // The .ATM file is the pre-.SKY atmosphere format: an 8-byte header (declared file size + version)
+    // followed by the engine's live atmosphere globals, dumped verbatim:
+    //   8 (header) + 88 (rain) + 360 (3 x splash) + 448 (16 x local fog) + 8 (gap) + 1808 (dome state)
+    //   = 2720 bytes (0xAA0) in all the samples. Because it is a memory dump it embeds runtime heap
+    // pointers and MSVC struct padding; every such field is modelled explicitly on the data classes so
+    // the layout matches the file byte for byte. See SKY_FORMAT.md.
 
-    private static byte[] BuildLegacyAtm(int version = 0x00010002, int recordCount = 6)
+    private static byte[] BuildLegacyAtm(int version = 0x00010002)
     {
-        using var ms = new MemoryStream();
-        using var w = new BinaryWriter(ms, Encoding.Default, leaveOpen: true);
-        w.Write(8 + recordCount * SkyFile.AtmRecordSize);   // declared size == actual size
-        w.Write(version);
-        for (int i = 0; i < recordCount; i++)
+        var file = new AtmFileData
         {
-            // First record: a recognizable RainInfoOld. Remaining records: zero-filled.
-            if (i == 0)
-            {
-                var record = new byte[SkyFile.AtmRecordSize];
-                int p = 0;
-                void WF(float v) { Array.Copy(BitConverter.GetBytes(v), 0, record, p, 4); p += 4; }
-                void WI(int v) { Array.Copy(BitConverter.GetBytes(v), 0, record, p, 4); p += 4; }
-                void WS(byte[] s) { Array.Copy(s, 0, record, p, s.Length); p += s.Length; }
-                WF(50f);                       // blockSize
-                WI(16);                          // stringGrids
-                WI(6);                            // beadCount
-                WF(0.2f);                         // beadWidth
-                WF(8f);                            // beadHeight
-                WF(25f);                           // beadSpeed
-                WS(new byte[] { 0x0F, 0x0F, 0x0F, 0x3F }); // beadColor (Color: b,g,r,a)
-                var tex = Encoding.ASCII.GetBytes("lightflare.tga");
-                WS(tex);
-                WS(new byte[32 - tex.Length]);    // rest of the 32-byte texture name
-                record[p++] = 1;                    // modulate (bool)
-                WF(20f);                           // stringAngle
-                WF(0f); WF(0f);                      // onPeriod, offPeriod
-                WF(0f); WF(2f); WF(50f);             // minDist, cutDist, maxDist
-                w.Write(record);
-            }
-            else
-            {
-                w.Write(new byte[SkyFile.AtmRecordSize]);
-            }
-        }
-        w.Flush();
-        return ms.ToArray();
+            DeclaredSize = 0, // overwritten by the writer with the true total size
+            Version = version,
+        };
+        file.Rain.BlockSize = 50f;
+        file.Rain.StringGrids = 16;
+        file.Rain.BeadCount = 6;
+        file.Rain.BeadWidth = 0.2f;
+        file.Rain.BeadHeight = 8f;
+        file.Rain.BeadSpeed = 25f;
+        file.Rain.BeadColor = new AtmColor(0x0F, 0x0F, 0x0F, 0x3F);
+        var tex = Encoding.ASCII.GetBytes("lightflare.tga");
+        Array.Copy(tex, file.Rain.TextureName, Math.Min(tex.Length, file.Rain.TextureName.Length));
+        file.Rain.Modulate = true;
+        file.Rain.StringAngle = 20f;
+        file.Rain.CutDist = 2f;
+        file.Rain.MaxDist = 50f;
+        return AtmFile.ToBytes(file);
     }
 
     [Fact]
@@ -554,22 +540,19 @@ public class BinaryFormatTests
         var sky = SkyFile.Read(bytes);
 
         Assert.True(sky.IsAtm);
-        Assert.Equal(8 + 6 * SkyFile.AtmRecordSize, bytes.Length);
-        Assert.Equal(8 + 6 * SkyFile.AtmRecordSize, sky.AtmDeclaredSize);
-        Assert.Equal(0x00010002, sky.AtmVersion);
-        Assert.Equal(6, sky.AtmRecords.Count);
-        Assert.All(sky.AtmRecords, r => Assert.Equal(SkyFile.AtmRecordSize, r.Data.Length));
+        Assert.Equal(2720, bytes.Length);
+        Assert.Equal(2720, sky.Atm!.DeclaredSize);
+        Assert.Equal(0x00010002, sky.Atm.Version);
 
-        var rain = sky.AtmRain;
-        Assert.NotNull(rain);
-        Assert.Equal(50f, rain!.BlockSize);
+        var rain = sky.Atm.Rain;
+        Assert.Equal(50f, rain.BlockSize);
         Assert.Equal(16, rain.StringGrids);
         Assert.Equal(6, rain.BeadCount);
         Assert.Equal(0.2f, rain.BeadWidth);
         Assert.Equal(8f, rain.BeadHeight);
         Assert.Equal(25f, rain.BeadSpeed);
-        Assert.Equal(new byte[] { 0x0F, 0x0F, 0x0F, 0x3F }, rain.BeadColor);
-        Assert.Equal("lightflare.tga", Encoding.ASCII.GetString(rain.TextureName));
+        Assert.Equal(new AtmColor(0x0F, 0x0F, 0x0F, 0x3F), rain.BeadColor);
+        Assert.Equal("lightflare.tga", Encoding.ASCII.GetString(rain.TextureName).TrimEnd('\0'));
         Assert.True(rain.Modulate);
         Assert.Equal(20f, rain.StringAngle);
         Assert.Equal(2f, rain.CutDist);
@@ -579,7 +562,7 @@ public class BinaryFormatTests
     [Fact]
     public void Atm_ChunkedSkyFile_IsNotDetectedAsAtm()
     {
-        // A chunked SKY file begins with the 'SKY_' magic, so IsLegacyAtm must return false.
+        // A chunked SKY file begins with the 'SKY_' magic, so AtmFile.IsAtm must return false.
         var versionPayload = BitConverter.GetBytes(SkyFile.CurrentVersion);
         using var ms = new MemoryStream();
         Append(ms, BuildSkyChunk(FourC('S', 'K', 'Y', '_'), versionPayload));
@@ -587,8 +570,7 @@ public class BinaryFormatTests
 
         var sky = SkyFile.Read(ms.ToArray());
         Assert.False(sky.IsAtm);
-        Assert.Empty(sky.AtmRecords);
-        Assert.Null(sky.AtmRain);
+        Assert.Null(sky.Atm);
         Assert.Equal(SkyFile.CurrentVersion, sky.Version);
         Assert.NotNull(sky.Info);
     }
@@ -604,12 +586,12 @@ public class BinaryFormatTests
         {
             var sky = SkyFile.Read(path);
             Assert.True(sky.IsAtm, path);
-            Assert.Equal(new FileInfo(path).Length, sky.AtmDeclaredSize);
-            Assert.NotNull(sky.AtmRain);
-            Assert.Equal(50f, sky.AtmRain!.BlockSize);
-            Assert.Equal(16, sky.AtmRain.StringGrids);
-            Assert.Equal(6, sky.AtmRain.BeadCount);
-            Assert.Equal("lightflare.tga", Encoding.ASCII.GetString(sky.AtmRain.TextureName));
+            Assert.Equal(new FileInfo(path).Length, sky.Atm!.DeclaredSize);
+            Assert.Equal(2720, sky.Atm.TotalSize);
+            Assert.Equal(50f, sky.Atm.Rain.BlockSize);
+            Assert.Equal(16, sky.Atm.Rain.StringGrids);
+            Assert.Equal(6, sky.Atm.Rain.BeadCount);
+            Assert.Equal("lightflare.tga", Encoding.ASCII.GetString(sky.Atm.Rain.TextureName).TrimEnd('\0'));
         }
     }
 
@@ -693,7 +675,7 @@ public class BinaryFormatTests
     [Fact]
     public void SkyData_Tree_AtmConvertsRainIntoSkyShape()
     {
-        // A legacy .ATM converts into the SKY data tree at load time: record 0 becomes Data.Rain.
+        // A legacy .ATM converts into the SKY data tree at load time: the rain block becomes Data.Rain.
         var bytes = BuildLegacyAtm();
         var sky = SkyFile.Read(bytes);
 
@@ -703,7 +685,7 @@ public class BinaryFormatTests
         Assert.Equal(50f, sky.Data.Rain.BlockSize);
         Assert.Equal(16, sky.Data.Rain.StringGrids);
         Assert.Equal(6, sky.Data.Rain.BeadCount);
-        Assert.Equal(sky.AtmVersion, sky.Data.Version);
+        Assert.Equal(sky.Atm!.Version, sky.Data.Version);
     }
 
     [Fact]

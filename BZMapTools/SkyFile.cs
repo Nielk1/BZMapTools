@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using Bz2AtmFile;
 
 namespace Bz2SkyFile;
 
@@ -44,44 +45,6 @@ public sealed class SkyInfo
     public float SunDistance { get; set; }
     public float FloatDummy { get; set; }
     public int[] IntDummy { get; set; } = new int[4];
-}
-
-/// <summary>
-/// The engine's legacy <c>RainInfoOld</c> record (BZ2 <c>.ATM</c> atmosphere record). This is the
-/// pre-<c>.SKY</c> rain block, stored as a naked fixed-size record inside the <c>.ATM</c> container.
-/// </summary>
-public sealed class RainInfoOld
-{
-    /// <summary>Width of a rain block in metres.</summary>
-    public float BlockSize { get; set; }
-    /// <summary>N x N strings in each block (in x and z direction).</summary>
-    public int StringGrids { get; set; }
-    /// <summary>This many beads on each string.</summary>
-    public int BeadCount { get; set; }
-    /// <summary>Bead width.</summary>
-    public float BeadWidth { get; set; }
-    /// <summary>Bead height.</summary>
-    public float BeadHeight { get; set; }
-    /// <summary>Bead fall speed.</summary>
-    public float BeadSpeed { get; set; }
-    /// <summary>The engine's <c>Color</c> (four bytes: b, g, r, a).</summary>
-    public byte[] BeadColor { get; set; } = new byte[4];
-    /// <summary>Bead texture name (NUL-terminated, fixed 32 bytes on disk).</summary>
-    public byte[] TextureName { get; set; } = Array.Empty<byte>();
-    /// <summary>MODULATE =&gt; multiply, BLEND =&gt; alpha blend.</summary>
-    public bool Modulate { get; set; }
-    /// <summary>Angle from down (in degrees) in the x-y plane.</summary>
-    public float StringAngle { get; set; }
-    /// <summary>If &gt; 0, rain stays on for that many seconds.</summary>
-    public float OnPeriod { get; set; }
-    /// <summary>If &gt; 0, rain restarts after being off for this long.</summary>
-    public float OffPeriod { get; set; }
-    /// <summary>No drops closer than this.</summary>
-    public float MinDist { get; set; }
-    /// <summary>Reduce size of drops closer than this.</summary>
-    public float CutDist { get; set; }
-    /// <summary>No drops further than this.</summary>
-    public float MaxDist { get; set; }
 }
 
 /// <summary>
@@ -263,15 +226,6 @@ public sealed class SkyData
     /// <summary>Every chunk the parser did not recognise, preserved verbatim (tag + payload).</summary>
     public IList<RawChunk> OtherChunks { get; } = new List<RawChunk>();
 }
-public sealed class AtmRecord
-{
-    /// <summary>Zero-based record index within the container.</summary>
-    public int Index { get; set; }
-    /// <summary>Byte offset of this record within the file.</summary>
-    public int Offset { get; set; }
-    /// <summary>The raw record bytes.</summary>
-    public byte[] Data { get; set; } = Array.Empty<byte>();
-}
 
 /// <summary>A raw chunk read from a SKY/ATM file: a four-byte type tag, a length, and its payload.</summary>
 public sealed class SkyChunk
@@ -312,7 +266,13 @@ public sealed class SkyChunk
 /// <c>SKY_INFO_OLD</c> record), <c>'SKY1'</c> (the current <c>SKY_INFO</c> record), <c>'FLAG'</c> (sky flags),
 /// <c>'DOME'</c>, <c>'RAIN'</c>, <c>'SPLT'</c>, <c>'SPBS'</c>, <c>'FOG '</c>, <c>'FOGD'</c>, <c>'MIRR'</c>,
 /// <c>'STAR'</c>, <c>'SPRT'</c>, <c>'WATR'</c>, <c>'BOLT'</c>, <c>'BLTC'</c>, <c>'BLTE'</c>, <c>'ENV_'</c> and
-/// <c>'ENVC'</c>. The legacy BZ2 <c>.ATM</c> file is the same chunked container with an earlier chunk set.
+/// <c>'ENVC'</c>.
+/// </para>
+///
+/// <para>
+/// The legacy BZ2 <c>.ATM</c> format is a different container (a raw dump of the engine's live atmosphere
+/// globals, not a chunked file); it is parsed by <see cref="Bz2AtmFile.AtmFile"/> and surfaced via
+/// <see cref="SkyFile.Atm"/> / <see cref="SkyFile.IsAtm"/>.
 /// </para>
 ///
 /// <para>
@@ -371,37 +331,22 @@ public sealed class SkyFile
     /// <summary>The sky flags (chunk <c>'FLAG'</c>), or null when the file has none.</summary>
     public int? SkyFlags { get; private set; }
 
-    #region Legacy ATM (naked-record) support
+    /// <summary>True when the source bytes were the legacy BZ2 <c>.ATM</c> format (see <see cref="Atm"/>).</summary>
+    public bool IsAtm => Atm is not null;
 
     /// <summary>
-    /// The fixed size of a legacy BZ2 <c>.ATM</c> record (the engine's <c>RainInfoOld</c> block).
-    /// The samples are all exactly 8 + 6 * 452 = 2720 bytes.
+    /// The parsed legacy BZ2 <c>.ATM</c> atmosphere file, or null when the source was the chunked <c>.SKY</c>
+    /// format. The legacy format is a raw dump of the engine's live atmosphere globals (rain, splash, local
+    /// fog, dome lights and clouds); see <see cref="Bz2AtmFile.AtmFile"/> for the full model.
     /// </summary>
-    public const int AtmRecordSize = 452;
-
-    /// <summary>True when this file is the legacy naked-record BZ2 <c>.ATM</c> format (not the chunked <c>.SKY</c>).</summary>
-    public bool IsAtm { get; private set; }
-
-    /// <summary>The legacy <c>.ATM</c> file version (the int32 at offset 4), or 0 when not an ATM file.</summary>
-    public int AtmVersion { get; private set; }
-
-    /// <summary>The declared file size (the int32 at offset 0 of an ATM file), or 0 when not an ATM file.</summary>
-    public int AtmDeclaredSize { get; private set; }
-
-    /// <summary>The parsed legacy <c>RainInfoOld</c> record (the first record, at offset 8), or null when not an ATM file.</summary>
-    public RainInfoOld? AtmRain { get; private set; }
-
-    /// <summary>Every fixed-size record in the legacy ATM container, in file order.</summary>
-    public IList<AtmRecord> AtmRecords { get; } = new List<AtmRecord>();
+    public AtmFileData? Atm { get; private set; }
 
     /// <summary>
     /// The structure-first, usable view of the atmosphere: a tree of decoded sub-structures (the form the
-    /// StrataView editor presents). For a legacy <c>.ATM</c> this is synthesised from the naked records at
-    /// load time (best effort), so an ATM and a SKY present the same shape downstream.
+    /// StrataView editor presents). For a legacy <c>.ATM</c> the rain block is mirrored into
+    /// <see cref="SkyData.Rain"/> at load time, so an ATM and a SKY present the same shape downstream.
     /// </summary>
     public SkyData Data { get; private set; } = new SkyData();
-
-    #endregion
 
     #region Reading
 
@@ -412,7 +357,7 @@ public sealed class SkyFile
     public static SkyFile Read(byte[] data)
     {
         if (data is null) throw new ArgumentNullException(nameof(data));
-        if (IsLegacyAtm(data)) return ReadAtm(data);
+        if (AtmFile.IsAtm(data)) return FromAtm(data);
         using var stream = new MemoryStream(data, writable: false);
         return Read(stream);
     }
@@ -497,61 +442,30 @@ public sealed class SkyFile
     }
 
     /// <summary>
-    /// Detects the legacy BZ2 <c>.ATM</c> format: a size-prefixed naked-record file whose first
-    /// int32 is the file length and whose second int32 is a version (&lt; 0x10000000, unlike the
-    /// chunked format which begins with the <c>'SKY_'</c> magic 0x5F594B53).
+    /// Parses the legacy BZ2 <c>.ATM</c> atmosphere file (a raw dump of the engine's live atmosphere
+    /// globals) via the dedicated <see cref="Bz2AtmFile.AtmFile"/> parser and wraps it in a <see cref="SkyFile"/>
+    /// so <see cref="SkyFile.Read(byte[])"/> can dispatch to either format transparently. The rain block is
+    /// also mirrored into the structure-first <see cref="SkyData.Rain"/> tree so an ATM and a SKY present the
+    /// same shape downstream.
     /// </summary>
-    private static bool IsLegacyAtm(byte[] data)
+    private static SkyFile FromAtm(byte[] data)
     {
-        if (data is null || data.Length < 8) return false;
-        int declared = BitConverter.ToInt32(data, 0);
-        if (declared != data.Length) return false;          // first int32 must equal the file length
-        if (declared < 0) return false;
-        uint magic = BitConverter.ToUInt32(data, 4);
-        return magic != 0x5F594B53;                          // not the chunked 'SKY_' marker
-    }
-
-    /// <summary>
-    /// Parses the legacy BZ2 <c>.ATM</c> container: an 8-byte header (declared size + version)
-    /// followed by a sequence of fixed-size <see cref="AtmRecordSize"/>-byte records. The first
-    /// record is the engine's <c>RainInfoOld</c>; the remaining records hold the other atmosphere
-    /// subsystems (sky/fog/bolt/dome/stars/water), whose exact layout is not recoverable from the
-    /// samples alone and is therefore exposed as raw bytes.
-    /// </summary>
-    private static SkyFile ReadAtm(byte[] data)
-    {
-        var file = new SkyFile { IsAtm = true };
-        using var ms = new MemoryStream(data, writable: false);
-        using var r = new BinaryReader(ms, Encoding.Default, leaveOpen: true);
-
-        file.AtmDeclaredSize = r.ReadInt32();   // declared file size (== data.Length)
-        file.AtmVersion = r.ReadInt32();        // file version
-
-        int recordCount = (data.Length - 8) / AtmRecordSize;
-        for (int i = 0; i < recordCount; i++)
+        var atm = Bz2AtmFile.AtmFile.Parse(data);
+        var file = new SkyFile
         {
-            int offset = 8 + i * AtmRecordSize;
-            var payload = r.ReadBytes(AtmRecordSize);
-            var record = new AtmRecord { Index = i, Offset = offset, Data = payload };
-            file.AtmRecords.Add(record);
-            if (i == 0)
+            Atm = atm,
+            Data =
             {
-                file.AtmRain = ParseRainInfoOld(payload);
-                // Convert the legacy record 0 into the SKY data tree's rain particle system (best effort):
-                // an ATM and a SKY then present the same structure downstream.
-                file.Data.Rain = RainInfoOldToParticleSystem(file.AtmRain);
-                file.Data.Version = file.AtmVersion;
-            }
-        }
-
+                Rain = ParticleSystemFromAtmRain(atm.Rain),
+                Version = atm.Version,
+            },
+        };
         return file;
     }
 
-    /// <summary>
-    /// Converts a legacy <see cref="RainInfoOld"/> record into the structure-first <see cref="ParticleSystem"/>
-    /// shape used by the SKY data tree, so an ATM converts into a SKY's storage at load time (best effort).
-    /// </summary>
-    private static ParticleSystem RainInfoOldToParticleSystem(RainInfoOld rain) => new ParticleSystem
+    /// <summary>Mirrors the legacy ATM rain block into the structure-first <see cref="ParticleSystem"/> shape
+    /// used by the SKY data tree, so an ATM and a SKY present the same shape downstream.</summary>
+    private static ParticleSystem ParticleSystemFromAtmRain(AtmRainInfo rain) => new ParticleSystem
     {
         BlockSize = rain.BlockSize,
         StringGrids = rain.StringGrids,
@@ -559,7 +473,7 @@ public sealed class SkyFile
         BeadWidth = rain.BeadWidth,
         BeadHeight = rain.BeadHeight,
         BeadSpeed = rain.BeadSpeed,
-        Color = rain.BeadColor,
+        Color = new[] { rain.BeadColor.B, rain.BeadColor.G, rain.BeadColor.R, rain.BeadColor.A },
         TextureName = Encoding.ASCII.GetString(rain.TextureName).TrimEnd('\0'),
         Modulate = rain.Modulate,
         StringAngle = rain.StringAngle,
@@ -569,36 +483,6 @@ public sealed class SkyFile
         CutDist = rain.CutDist,
         MaxDist = rain.MaxDist,
     };
-
-    /// <summary>
-    /// Parses a <see cref="AtmRecordSize"/>-byte legacy <c>RainInfoOld</c> record. The field order
-    /// matches the engine's <c>RainInfoOld</c> struct (see <c>LocalFog.h</c>): the leading floats and
-    /// ints, the four-byte <c>Color</c>, the 32-byte texture name, the <c>modulate</c> flag, and the
-    /// trailing float fields.
-    /// </summary>
-    private static RainInfoOld ParseRainInfoOld(byte[] payload)
-    {
-        using var ms = new MemoryStream(payload, writable: false);
-        using var r = new BinaryReader(ms, Encoding.Default, leaveOpen: true);
-        return new RainInfoOld
-        {
-            BlockSize = r.ReadSingle(),
-            StringGrids = r.ReadInt32(),
-            BeadCount = r.ReadInt32(),
-            BeadWidth = r.ReadSingle(),
-            BeadHeight = r.ReadSingle(),
-            BeadSpeed = r.ReadSingle(),
-            BeadColor = r.ReadBytes(4),
-            TextureName = ReadFixedString(r, 32),
-            Modulate = r.ReadBoolean(),
-            StringAngle = r.ReadSingle(),
-            OnPeriod = r.ReadSingle(),
-            OffPeriod = r.ReadSingle(),
-            MinDist = r.ReadSingle(),
-            CutDist = r.ReadSingle(),
-            MaxDist = r.ReadSingle(),
-        };
-    }
 
     /// <summary>
     /// Parses an environment/dome block (chunk <c>'EMOD'</c>). The leading four bytes are the engine's
@@ -841,8 +725,7 @@ public sealed class SkyFile
     /// <summary>
     /// Writes the file to a stream (the stream is left open for the caller). A chunked <c>.SKY</c> is
     /// serialised from <see cref="Chunks"/> (which always carries the leading <c>'SKY_'</c> version chunk
-    /// read from the source file); the legacy naked-record <c>.ATM</c> format is serialised from
-    /// <see cref="AtmVersion"/> / <see cref="AtmRecords"/>.
+    /// read from the source file); the legacy <c>.ATM</c> format is serialised from <see cref="Atm"/>.
     /// </summary>
     public void Write(Stream stream)
     {
@@ -862,23 +745,11 @@ public sealed class SkyFile
         foreach (var chunk in Chunks) WriteChunk(writer, chunk);
     }
 
-    /// <summary>Writes the legacy naked-record <c>.ATM</c> container.</summary>
+    /// <summary>Writes the legacy BZ2 <c>.ATM</c> container from <see cref="Atm"/> (no-op when not an ATM).</summary>
     private void WriteAtm(Stream stream)
     {
-        if (stream is null) throw new ArgumentNullException(nameof(stream));
-        using var writer = new BinaryWriter(stream, Encoding.Default, leaveOpen: true);
-
-        int declared = AtmDeclaredSize;
-        if (declared == 0) declared = 8 + AtmRecords.Count * AtmRecordSize;
-        writer.Write(declared);                 // declared file size (offset 0)
-        writer.Write(AtmVersion);               // file version (offset 4)
-        foreach (var record in AtmRecords)
-        {
-            var data = record.Data ?? Array.Empty<byte>();
-            writer.Write(data);
-            int pad = AtmRecordSize - data.Length;
-            for (int i = 0; i < pad; i++) writer.Write((byte)0);
-        }
+        if (Atm is null) return;
+        Bz2AtmFile.AtmFile.Write(stream, Atm);
     }
 
     private static void WriteChunk(BinaryWriter writer, SkyChunk chunk)
