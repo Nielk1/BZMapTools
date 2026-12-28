@@ -71,7 +71,8 @@ public sealed class AtmRainInfo
     public AtmColor BeadColor { get; set; }
     /// <summary>The bead texture name (NUL-terminated, fixed 32 bytes on disk; default "lightflare.tga").</summary>
     public byte[] TextureName { get; set; } = new byte[32];
-    /// <summary>MODULATE =&gt; multiply, 0 =&gt; alpha blend.</summary>
+    /// <summary>Blend mode: 0 =&gt; alpha blend (srcalpha/invsrcalpha), nonzero =&gt; additive (one/one). The engine's
+    /// console prints "MODULATE" for nonzero, but the framebuffer is not multiplied.</summary>
     public bool Modulate { get; set; }
     /// <summary>MSVC struct padding (3 bytes) between the 1-byte <see cref="Modulate"/> flag and the next float.</summary>
     public byte[] Pad1 { get; set; } = new byte[3];
@@ -83,9 +84,10 @@ public sealed class AtmRainInfo
     public float OffPeriod { get; set; }
     /// <summary>Minimum draw distance.</summary>
     public float MinDist { get; set; }
-    /// <summary>Size/fade cut distance (default 2).</summary>
+    /// <summary>Cut distance (default 2). No effect in the demo engine: only the console sets and prints it.</summary>
     public float CutDist { get; set; }
-    /// <summary>Maximum draw distance (defaults to <see cref="BlockSize"/>).</summary>
+    /// <summary>Maximum draw distance. The demo engine ignores the stored value and sets it to
+    /// <see cref="BlockSize"/> after every load.</summary>
     public float MaxDist { get; set; }
 }
 
@@ -95,7 +97,7 @@ public sealed class AtmSplashInfo
     /// <summary>The on-disk size of one block, in bytes.</summary>
     public const int Size = 120;
 
-    /// <summary>Active splash slots (the engine's pool is 128 x 0x24 bytes).</summary>
+    /// <summary>Particle slots (at most 128; the loader does not check). The engine uses floor(sqrt(count))^2 of them.</summary>
     public int Count { get; set; }
     /// <summary>The splash colour (BGRA).</summary>
     public AtmColor Color { get; set; }
@@ -111,23 +113,25 @@ public sealed class AtmSplashInfo
     public int[] Unused0 { get; set; } = new int[3];
     /// <summary>The splash texture name (NUL-terminated, fixed 32 bytes on disk).</summary>
     public byte[] TextureName { get; set; } = new byte[32];
-    /// <summary>MODULATE =&gt; multiply, 0 =&gt; blend.</summary>
+    /// <summary>Blend mode: 0 =&gt; alpha blend (srcalpha/invsrcalpha), nonzero =&gt; additive (srcalpha/one).</summary>
     public bool Modulate { get; set; }
     /// <summary>MSVC struct padding (3 bytes) after <see cref="Modulate"/>.</summary>
     public byte[] Pad1 { get; set; } = new byte[3];
-    /// <summary>Lifetime in seconds.</summary>
+    /// <summary>Base lifetime in seconds; each particle lives a random time from this up to twice this.</summary>
     public float LifeTime { get; set; }
-    /// <summary>Runtime scratch vector written for the ground splashes (zero at save time in most files).</summary>
+    /// <summary>Runtime scratch: horizontal billboard axis of the ground splashes, (camFront.z, 0, -camFront.x),
+    /// rewritten every frame.</summary>
     public float[] RightVec { get; set; } = new float[3];
-    /// <summary>Runtime scratch vector written for the ground splashes.</summary>
+    /// <summary>Runtime scratch: set to (0, 1, 0) for the ground splashes every frame, never read.</summary>
     public float[] UpVec { get; set; } = new float[3];
-    /// <summary>Enables/modulates rendering.</summary>
+    /// <summary>Unknown flag. Only the engine constructor writes it (1, 0, 1 for water, ground, windshield) and
+    /// nothing reads it; it is not an enable switch (the ground splash is drawn with 0 here).</summary>
     public bool Enabled { get; set; }
     /// <summary>MSVC struct padding (3 bytes) after <see cref="Enabled"/>.</summary>
     public byte[] Pad2 { get; set; } = new byte[3];
-    /// <summary>Minimum draw distance (default 1).</summary>
+    /// <summary>Minimum view depth (default 1); not used by the windshield type.</summary>
     public float MinDist { get; set; }
-    /// <summary>Maximum draw distance (default 100).</summary>
+    /// <summary>Maximum view depth (default 100); not used by the windshield type.</summary>
     public float MaxDist { get; set; }
     /// <summary>Splash type: 0 = ground billboard, 1 = water horizontal quad, 2 = windshield screen-space drop.</summary>
     public int Type { get; set; }
@@ -147,13 +151,14 @@ public sealed class AtmLocalFog
     public float Y { get; set; }
     /// <summary>World centre Z.</summary>
     public float Z { get; set; }
-    /// <summary>Semi-axis X.</summary>
+    /// <summary>Horizontal semi-axis; the renderer uses it for both X and Z.</summary>
     public float RadiusX { get; set; }
     /// <summary>Semi-axis Y (height).</summary>
     public float RadiusY { get; set; }
-    /// <summary>Semi-axis Z.</summary>
+    /// <summary>Intended semi-axis Z; ignored by the renderer.</summary>
     public float RadiusZ { get; set; }
-    /// <summary>Fog density; a negative value (the engine's -1 sentinel) marks the slot unused.</summary>
+    /// <summary>Fog density; a negative value (the engine's -1 sentinel) marks the slot unused, and only values
+    /// above 0 are drawn.</summary>
     public float Density { get; set; }
 }
 /// <summary>
@@ -179,7 +184,8 @@ public sealed class AtmDomeHeader
     /// <summary>The on-disk size of the header, in bytes.</summary>
     public const int Size = 80;
 
-    /// <summary>Runtime pointer to the dome geometry instance; the engine rebuilds it on load.</summary>
+    /// <summary>Runtime pointer to the dome geometry instance. The engine rebuilds it on load only when
+    /// <see cref="Radius"/> &gt; 0 and the mesh is found, otherwise it uses the stored value: write 0.</summary>
     public uint GeomInstancePtr { get; set; }
     /// <summary>Runtime UV scroll accumulator (U).</summary>
     public float UOffset { get; set; }
@@ -203,13 +209,14 @@ public sealed class AtmDomeHeader
     public float[] Ambient { get; set; } = new float[3];
 }
 
-/// <summary>One dome light (324 bytes; TRN <c>DomeLight0</c>..<c>DomeLight3</c>).</summary>
+/// <summary>One dome light (324 bytes). The engine creates the light objects from <c>domelight0.odf</c>..
+/// <c>domelight3.odf</c> (<c>[LightClass]</c> placeholders) and takes the values from this block.</summary>
 public sealed class AtmDomeLight
 {
     /// <summary>The on-disk size of one light, in bytes.</summary>
     public const int Size = 324;
 
-    /// <summary>Runtime pointer to the engine <c>Light</c> object; rebuilt on load.</summary>
+    /// <summary>Runtime pointer to the engine <c>Light</c> object; always overwritten on load.</summary>
     public uint LightPtr { get; set; }
     /// <summary>Unused int32 (zero in all samples).</summary>
     public int Unused04 { get; set; }
@@ -217,11 +224,11 @@ public sealed class AtmDomeLight
     public float Azimuth { get; set; }
     /// <summary>Elevation, in radians.</summary>
     public float Elevation { get; set; }
-    /// <summary>Distance from the camera centre.</summary>
+    /// <summary>Distance from the dome centre.</summary>
     public float Distance { get; set; }
     /// <summary>Light range (&lt;= 0 skips the light).</summary>
     public float Range { get; set; }
-    /// <summary>Light attenuation.</summary>
+    /// <summary>Linear light attenuation (<c>D3DLIGHT2.dvAttenuation1</c>, the ODF's <c>attenuateLinear</c>).</summary>
     public float Attenuation { get; set; }
     /// <summary>Normalised RGBA colour (components may exceed 1.0).</summary>
     public float[] Color { get; set; } = new float[4];
@@ -229,14 +236,15 @@ public sealed class AtmDomeLight
     public byte[] UnusedTail { get; set; } = new byte[280];
 }
 
-/// <summary>The cloud state: a 16-byte header plus eight 52-byte puff-geometry descriptors (TRN <c>[Clouds]</c>).</summary>
+/// <summary>The cloud state: a 16-byte header plus eight 52-byte puff-geometry descriptors. Its TRN keys live in
+/// <c>[Dome]</c>; the TRN <c>[Clouds]</c> section feeds a separate textured-cloud system that is not in the ATM.</summary>
 public sealed class AtmCloudState
 {
     /// <summary>Number of loaded puff geometries (0..8).</summary>
     public int LoadedGeomCount { get; set; }
     /// <summary>Active cloud puff instances (0..32; the instance array itself is not stored in the ATM).</summary>
     public int PuffCount { get; set; }
-    /// <summary>Cloud type flag (0 or 1).</summary>
+    /// <summary>0 = puff height is relative to the camera Y, nonzero = absolute world Y.</summary>
     public int Type { get; set; }
     /// <summary>Default tile size (100.0).</summary>
     public float TileSize { get; set; }
@@ -260,7 +268,8 @@ public sealed class AtmCloudPuffGeom
     public float[] UvOffset { get; set; } = new float[2];
     /// <summary>Puff height (default 100).</summary>
     public float Height { get; set; }
-    /// <summary>Runtime pointer to the geometry instance; not rebuilt by the engine on load.</summary>
+    /// <summary>Runtime pointer to the geometry instance (TRN <c>Geom%d</c>); never rebuilt on load, so a file with
+    /// puffs makes the engine use a stale pointer. Write 0 and keep the puff count at 0.</summary>
     public uint GeomInstancePtr { get; set; }
 }
 /// <summary>

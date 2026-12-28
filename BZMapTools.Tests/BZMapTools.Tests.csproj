@@ -17,4 +17,10 @@
     <ProjectReference Include="..\BZMapTools\BZMapTools.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Update="Samples\demo01.atm">
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
 </Project>

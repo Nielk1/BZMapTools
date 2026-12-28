@@ -10,74 +10,57 @@ length-prefixed chunks rather than a single fixed record.
 > - The BZ1/BZ98R equivalent lives in the TRN `[Sky]`, `[LightningBolt]`, `[AnimatedSky]`
 >   and `[Color]` sections — see `TRN_FORMAT.md` Part I.
 
-## Legacy `.ATM` format (naked fixed-size records)
+## Legacy `.ATM` format (raw memory dump)
 
-The older BZ2 atmosphere file `<name>.ATM` (the predecessor of `.SKY`, referenced in the
-engine as the "previous version ATM file") is **not** a chunked container. It is a naked,
-fixed-size binary block:
+The older BZ2 atmosphere file `<name>.ATM` (the predecessor of `.SKY`) is **not** a chunked
+container. It is a raw dump of the engine's live atmosphere globals behind an 8-byte header. The
+layout below comes from the loader (`0x004FC5F0`) and saver (`0x004FC7E0`) in the August 1999
+Battlezone II demo's `bzone.exe`, and accounts for all 2720 bytes. (An earlier reading as six
+452-byte records was a coincidence: 2712 is divisible by 6.)
 
-```
-offset  size  meaning
-0       4     declared file size (int32; equals the total file length)
-4       4     file version (int32; 0x00010002 in the samples)
-8       452   record 0 — the engine's RainInfoOld (rain block)
-460     452   record 1 — (sky/fog subsystem; layout not fully recoverable)
-912     452   record 2 — (dome/stars subsystem; layout not fully recoverable)
-...           further 452-byte records (6 total in the samples => 8 + 6*452 = 2720 bytes)
-```
+| Offset | Size | Contents | Class |
+|--------|------|----------|-------|
+| `0x000` | 4 | Declared file size; the loader requires `0xAA0` (2720) | `AtmFileData.DeclaredSize` |
+| `0x004` | 4 | Version; the loader requires `0x00010002` | `AtmFileData.Version` |
+| `0x008` | 88 | Rain | `AtmRainInfo` |
+| `0x060` | 3 x 120 | Water, ground and windshield splashes | `AtmSplashInfo` |
+| `0x1C8` | 16 x 28 | Local fog volumes | `AtmLocalFog` |
+| `0x388` | 8 | Gap: skipped by loader and saver, may hold heap residue (`"e_select"`) | `AtmFileData.Gap` |
+| `0x390` | 80 | Dome header | `AtmDomeHeader` |
+| `0x3E0` | 4 x 324 | Dome lights | `AtmDomeLight` |
+| `0x8F0` | 16 + 8 x 52 | Cloud header and puff geometries | `AtmCloudState`, `AtmCloudPuffGeom` |
 
-The sample `.ATM` files are all exactly **2720 bytes** = 8 (header) + 6 × 452 (records).
-The 452-byte record size equals `sizeof(RainInfoOld)`. `SkyFile.Read` detects this format
-automatically (first int32 == file length and the magic at offset 4 is not `'SKY_'`) and
-exposes:
+The field-by-field layout is documented on the classes in `AtmFile.cs`. Points that are easy to
+get wrong:
 
-* `IsAtm` — true for the legacy naked-record format.
-* `AtmDeclaredSize` / `AtmVersion` — the 8-byte header.
-* `AtmRain` — the parsed `RainInfoOld` (record 0), with fields `BlockSize`, `StringGrids`,
-  `BeadCount`, `BeadWidth`, `BeadHeight`, `BeadSpeed`, `BeadColor`, `TextureName`,
-  `Modulate`, `StringAngle`, `OnPeriod`, `OffPeriod`, `MinDist`, `CutDist`, `MaxDist`.
-* `AtmRecords` — every 452-byte record as raw bytes (the remaining records hold the other
-  atmosphere subsystems — sky/fog/bolt/dome/stars/water — whose exact layout is not
-  recoverable from the samples alone, so they are surfaced verbatim).
+* `modulate` selects **additive** blending when nonzero (rain `one one`, splashes `srcalpha one`),
+  otherwise `srcalpha invsrcalpha`. The engine's console calls it "MODULATE".
+* In the demo `OnPeriod`, `OffPeriod` and `CutDist` have no effect, and `MaxDist` is overwritten
+  with `BlockSize` after every load. Rain timing comes from the TRN `[Rain]` section.
+* The splash byte at `+0x64` (`Enabled`) is written by the constructor and never read.
+* Local fog uses `RadiusX` for both X and Z and ignores `RadiusZ`. Only the nearest volume in view
+  is applied.
+* A valid `.ATM` replaces everything the engine has read from the TRN `[Dome]` section, which holds
+  the cloud-puff keys too (`Count`, `TileSize`, `Type`, `Geom%d`, ...). The TRN `[Clouds]` section
+  belongs to a separate textured-cloud system that is not stored in the `.ATM`.
+* The dome light objects come from `domelight0.odf` .. `domelight3.odf`. The demo's copies of
+  these files say "Values are read from atm mission files".
+* The file contains stale heap pointers. A writer should store 0 in them: the engine does not
+  rebuild all of them.
 
-> **Note:** the engine removed the `.ATM` reader when `.SKY` replaced it. The record layout
-> above was reverse-engineered from the sample files; only record 0 (`RainInfoOld`) is fully
-> decoded because it matches a data structure used by some `.SKY` files.
+> **Note:** the engine removed the `.ATM` reader when `.SKY` replaced it, so notes on engine
+> behaviour describe the 1999 demo only.
 
-### Record 0 is a composite of four particle-system descriptors
+### Structures shared with `.SKY`
 
-Cross-referencing `dmpluto01.atm` against its same-named `dmpluto01.SKY` pair shows that
-record 0 (the 452-byte "rain" record) is **not a single `RainInfoOld`** but a composite of
-**four** particle-system descriptors, each carrying a 32-byte texture name. The four texture
-names appear at record offsets 28, 124, 244 and 364:
+The `.SKY` chunks below hold the same structures. Checked on 510 distinct BZCC `.sky` files:
 
-| Offset | Texture name | Meaning (inferred) |
-|--------|--------------|--------------------|
-| 28 | `lightflare.tga` | rain beads (the `RainInfoOld` head) |
-| 124 | `wasplat.tga` | water-splash particles |
-| 244 | `gsplat.tga` | ground-splash particles |
-| 364 | `raindrop.tga` | raindrop sprite (a 4th splash variant) |
-
-Every sample `.ATM` (`demo01`, `dmpluto01`, `strattest`, `test`) has this identical leading
-pattern (`00 00 48 42 10 00 00 00 06 00 00 00 cd cc 4c 3e` = blockSize 50, stringGrids 16,
-beadCount 6, beadWidth 0.2) and the same four texture names in the same positions — the only
-variation is the 4th name (`strattest.atm` uses `wsplat.tga` where the others use
-`raindrop.tga`). The leading 80 bytes of record 0 match the leading 80 bytes of the SKY file's
-`RAIN` chunk byte-for-byte, confirming record 0's head is the old `RainInfoOld` and the SKY
-`RAIN` chunk is the new `RainInfo` (a shorter 116-byte struct whose trailing fields differ).
-
-### Records 1–5 are zeroed placeholders
-
-In `dmpluto01.atm`, records 1–5 contain almost no non-zero bytes (record 1 holds a repeating
-`-1.0f` pattern and the string `e_select`; records 2–5 are essentially empty). They are
-placeholder slots for atmosphere subsystems this map does not use. The meaningful atmosphere
-content of the pair lives in record 0 (particles) and, in the `.SKY`, in the separate
-`DOME` / `RAIN` / `SPLT` / `FOG ` / `MIRR` / `STAR` / `SPRT` / `WATR` / `BOLT` / `ENV_`
-chunks.
-
-> **Note:** the engine removed the `.ATM` reader when `.SKY` replaced it. The record layout
-> above was reverse-engineered from the sample files; only record 0 (`RainInfoOld`) is fully
-> decoded because it matches a data structure used by some `.SKY` files.
+| Chunk | Size | Contents |
+|-------|------|----------|
+| `RAIN` | 116 | The 88-byte `AtmRainInfo` layout, then apparently the TRN `[Rain]` values: `float TranPeriod`, `float ScaleFactor`, `float Color[4]`, and an int32 that is 0 or 1. `MaxDist` equals `BlockSize` in every file. |
+| `SPLT` | 360 | Three `AtmSplashInfo` blocks: water, ground, windshield. |
+| `FOG ` | 488 | Sixteen `AtmLocalFog` blocks (448 bytes), then 40 bytes not decoded here. |
+| `DOME` | 1808 | `AtmDomeState`: dome header, four lights, cloud state. |
 
 ## Chunked `.SKY` container
 
@@ -100,12 +83,12 @@ Known chunk tags:
 | `SKY1` | `SKY_INFO` record | The current atmosphere record (see below). |
 | `SKY ` | `SKY_INFO_OLD` record | Legacy atmosphere record. |
 | `FLAG` | int32 | Sky flags. |
-| `EMOD` | dome module | The environment/dome module: a four-byte colour, the dome mesh name (e.g. `plutodome.xsi`) and trailing lighting fields. |
-| `RAIN` | particle block | The rain particle block (matches the engine's `RainInfoOld` layout). |
-| `SPLT` | particle block | The splash particle block. |
+| `DOME` | `AtmDomeState` | The sky dome, its four lights and the cloud state (1808 bytes). On disk the tag reads `EMOD`, just as `RAIN` reads `NIAR`. |
+| `RAIN` | `AtmRainInfo` + 28 bytes | The rain particle block. |
+| `SPLT` | 3 x `AtmSplashInfo` | The water, ground and windshield splash blocks. |
 | `STAR` | particle block | The starfield block. |
 | `SPRT` | particle descriptors | The sprite/particle block: a sequence of fixed-stride particle descriptors, each with a texture name. |
-| `FOG ` | float array | The fog block (fog-density samples). |
+| `FOG ` | 16 x `AtmLocalFog` + 40 bytes | The local fog volumes. |
 | `MIRR` | float | The mirror block (a single mirror factor). |
 | `WATR` | colour + floats | The water block (water colour and scale factors). |
 | `BOLT` | raw | The lightning-bolt block. |
@@ -132,8 +115,8 @@ sub-structures rather than a flat list of blobs. This is the usable form the Str
 * `EnvironmentTexture` (`ENV_`), `EnvironmentColor` (`ENVC`)
 * `OtherChunks` (every unrecognised chunk, verbatim)
 
-The legacy `.ATM` format converts into the same `SkyData` tree at load time (best effort): record 0
-(`RainInfoOld`) becomes `Data.Rain`, so an ATM and a SKY present the same shape downstream.
+For a legacy `.ATM` the rain block is also mirrored into `Data.Rain`; the full contents are in
+`SkyFile.Atm`.
 
 ## SKY_INFO record (`'SKY1'`)
 
@@ -177,5 +160,5 @@ field is four raw bytes stored as (b, g, r, a).
 raw chunk; `Info` (the parsed `SKY_INFO`) and `SkyFlags` are populated when the recognised
 tags are present. `WriteChunks(stream)` / `Write(path)` serialize; `SkyFile.Read(...)`
 parses. The reader stops cleanly on a truncated chunk header or payload. `SkyFile.Read` also
-detects the legacy naked-record `.ATM` format (see above) and populates `IsAtm`,
-`AtmDeclaredSize`, `AtmVersion`, `AtmRain` and `AtmRecords`.
+detects the legacy `.ATM` format (see above): `IsAtm` is then true and `Atm` holds the
+`AtmFileData` parsed by `AtmFile`.

@@ -595,6 +595,49 @@ public class BinaryFormatTests
         }
     }
 
+    [Fact]
+    public void Atm_Demo01_MatchesKnownValues_WhenPresent()
+    {
+        // demo01.atm is the only shipped sample with most blocks filled in. Expected values were checked against
+        // the loader of the August 1999 BZ2 demo; a misaligned field shows up here at once.
+        var path = Path.Combine(AppContext.BaseDirectory, "Samples", "demo01.atm");
+        if (!File.Exists(path))
+            Assert.Fail("demo01.atm is not present.");
+
+        static string Name(byte[] b) => Encoding.ASCII.GetString(b).TrimEnd('\0');
+        var bytes = File.ReadAllBytes(path);
+        var atm = AtmFile.Parse(bytes);
+        Assert.Equal(bytes, AtmFile.ToBytes(atm));
+
+        Assert.True(atm.Rain.Modulate);
+        Assert.Equal(20f, atm.Rain.StringAngle);
+        Assert.Equal(2f, atm.Rain.CutDist);
+        Assert.Equal(50f, atm.Rain.MaxDist);
+
+        Assert.Equal(new[] { 64, 128, 40 }, atm.Splashes.Select(x => x.Count));
+        Assert.Equal(new[] { 1, 0, 2 }, atm.Splashes.Select(x => x.Type));
+        Assert.Equal(new[] { 1f, 0.5f, 2f }, atm.Splashes.Select(x => x.LifeTime));
+        Assert.Equal(new[] { true, false, true }, atm.Splashes.Select(x => x.Modulate));
+        Assert.Equal(new[] { "wasplat.tga", "gsplat.tga", "raindrop.tga" }, atm.Splashes.Select(x => Name(x.TextureName)));
+        Assert.Equal(new AtmColor(40, 80, 40, 128), atm.Splashes[0].Color);
+        Assert.Equal(new[] { 0f, 1f, 0f }, atm.Splashes[1].UpVec);
+
+        Assert.Equal(new[] { 1f, 0.5f, 1f, 1f }, atm.LocalFogs.Take(4).Select(x => x.Density));
+        Assert.All(atm.LocalFogs.Skip(4), x => Assert.Equal(-1f, x.Density));
+        Assert.Equal((1477f, 106f, 399f), (atm.LocalFogs[0].X, atm.LocalFogs[0].Y, atm.LocalFogs[0].Z));
+        Assert.Equal((40f, 10f, 40f), (atm.LocalFogs[0].RadiusX, atm.LocalFogs[0].RadiusY, atm.LocalFogs[0].RadiusZ));
+
+        Assert.Equal("miredome.xsi", Name(atm.Dome.Header.Geom));
+        Assert.Equal(275f, atm.Dome.Header.Radius);
+        Assert.Equal(0, atm.Dome.Header.Type);
+        Assert.Equal(45f / 255f, atm.Dome.Header.Ambient[0], 4);
+        Assert.Equal(new[] { 0f, 300f, 600f, 0f }, atm.Dome.Lights.Select(x => x.Range));
+        Assert.Equal(1000f / 255f, atm.Dome.Lights[1].Color[0], 4);
+        Assert.Equal(0, atm.Dome.Clouds.PuffCount);
+        Assert.Equal(1, atm.Dome.Clouds.Type);
+        Assert.Equal(375f, atm.Dome.Clouds.TileSize);
+    }
+
     // ---- SKY data tree / chunk decoding / ATM->SKY conversion -------------------------------------------------
 
     /// <summary>
