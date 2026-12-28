@@ -11,6 +11,9 @@ The TRN is a **plain-text, Microsoft-INI-style** file: `[Section]` headers follo
 > The two games use **different section and key sets** for the same INI container, so this
 > library exposes two independent parser classes. They are deliberately not unified:
 > sharing a core would couple the evolution of the two games' schemas.
+>
+> Related atmosphere documents: the BZ2/BZCC chunked sky is documented in `SKY_FORMAT.md`
+> and the legacy BZ2 `.ATM` predecessor in `ATM_FORMAT.md`.
 
 ---
 

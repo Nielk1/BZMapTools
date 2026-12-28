@@ -22,7 +22,7 @@ public readonly struct AtmColor
 /// <remarks>
 /// The file is a memory dump, so it embeds runtime heap pointers and MSVC struct padding; every padding,
 /// reserved and pointer field is modelled explicitly below so the in-memory layout matches the file byte for byte.
-/// See <c>SKY_FORMAT.md</c>.
+/// See <c>ATM_FORMAT.md</c>.
 /// </remarks>
 public sealed class AtmFileData
 {

@@ -215,9 +215,8 @@ public class BinaryFormatTests
     {
         var original = BuildLegacyAtm();
 
-        var sky = SkyFile.Read(original);
-        Assert.True(sky.IsAtm);
-        var written = sky.ToBytes();
+        var atm = AtmFile.Parse(original);
+        var written = AtmFile.ToBytes(atm);
 
         Assert.Equal(original, written);
         Assert.Equal(2720, written.Length);
@@ -508,7 +507,7 @@ public class BinaryFormatTests
     //   8 (header) + 88 (rain) + 360 (3 x splash) + 448 (16 x local fog) + 8 (gap) + 1808 (dome state)
     //   = 2720 bytes (0xAA0) in all the samples. Because it is a memory dump it embeds runtime heap
     // pointers and MSVC struct padding; every such field is modelled explicitly on the data classes so
-    // the layout matches the file byte for byte. See SKY_FORMAT.md.
+    // the layout matches the file byte for byte. See ATM_FORMAT.md.
 
     private static byte[] BuildLegacyAtm(int version = 0x00010002)
     {
@@ -537,14 +536,14 @@ public class BinaryFormatTests
     public void Atm_DetectsLegacyFormat_AndParsesRainRecord()
     {
         var bytes = BuildLegacyAtm();
-        var sky = SkyFile.Read(bytes);
+        var atm = AtmFile.Parse(bytes);
 
-        Assert.True(sky.IsAtm);
+        Assert.True(AtmFile.IsAtm(bytes));
         Assert.Equal(2720, bytes.Length);
-        Assert.Equal(2720, sky.Atm!.DeclaredSize);
-        Assert.Equal(0x00010002, sky.Atm.Version);
+        Assert.Equal(2720, atm.DeclaredSize);
+        Assert.Equal(0x00010002, atm.Version);
 
-        var rain = sky.Atm.Rain;
+        var rain = atm.Rain;
         Assert.Equal(50f, rain.BlockSize);
         Assert.Equal(16, rain.StringGrids);
         Assert.Equal(6, rain.BeadCount);
@@ -568,9 +567,10 @@ public class BinaryFormatTests
         Append(ms, BuildSkyChunk(FourC('S', 'K', 'Y', '_'), versionPayload));
         Append(ms, BuildSkyChunk(FourC('S', 'K', 'Y', '1'), BuildSkyInfoPayload(100f, 2, 0x23)));
 
-        var sky = SkyFile.Read(ms.ToArray());
-        Assert.False(sky.IsAtm);
-        Assert.Null(sky.Atm);
+        var bytes = ms.ToArray();
+        Assert.False(AtmFile.IsAtm(bytes));
+
+        var sky = SkyFile.Read(bytes);
         Assert.Equal(SkyFile.CurrentVersion, sky.Version);
         Assert.NotNull(sky.Info);
     }
@@ -584,14 +584,14 @@ public class BinaryFormatTests
 
         foreach (var path in Directory.GetFiles(sampleDir, "*.atm"))
         {
-            var sky = SkyFile.Read(path);
-            Assert.True(sky.IsAtm, path);
-            Assert.Equal(new FileInfo(path).Length, sky.Atm!.DeclaredSize);
-            Assert.Equal(2720, sky.Atm.TotalSize);
-            Assert.Equal(50f, sky.Atm.Rain.BlockSize);
-            Assert.Equal(16, sky.Atm.Rain.StringGrids);
-            Assert.Equal(6, sky.Atm.Rain.BeadCount);
-            Assert.Equal("lightflare.tga", Encoding.ASCII.GetString(sky.Atm.Rain.TextureName).TrimEnd('\0'));
+            var atm = AtmFile.Read(path);
+            Assert.True(AtmFile.IsAtm(File.ReadAllBytes(path)), path);
+            Assert.Equal(new FileInfo(path).Length, atm.DeclaredSize);
+            Assert.Equal(2720, atm.TotalSize);
+            Assert.Equal(50f, atm.Rain.BlockSize);
+            Assert.Equal(16, atm.Rain.StringGrids);
+            Assert.Equal(6, atm.Rain.BeadCount);
+            Assert.Equal("lightflare.tga", Encoding.ASCII.GetString(atm.Rain.TextureName).TrimEnd('\0'));
         }
     }
 
@@ -716,19 +716,35 @@ public class BinaryFormatTests
     }
 
     [Fact]
-    public void SkyData_Tree_AtmConvertsRainIntoSkyShape()
+    public void AtmFile_Parse_RejectsChunkedSkyBytes()
     {
-        // A legacy .ATM converts into the SKY data tree at load time: the rain block becomes Data.Rain.
-        var bytes = BuildLegacyAtm();
-        var sky = SkyFile.Read(bytes);
+        // The two formats are parsed independently by their own class; handing a chunked .SKY to the ATM
+        // parser must fail cleanly rather than be silently accepted.
+        var versionPayload = BitConverter.GetBytes(SkyFile.CurrentVersion);
+        using var ms = new MemoryStream();
+        Append(ms, BuildSkyChunk(FourC('S', 'K', 'Y', '_'), versionPayload));
+        Append(ms, BuildSkyChunk(FourC('S', 'K', 'Y', '1'), BuildSkyInfoPayload(100f, 2, 0x23)));
 
-        Assert.True(sky.IsAtm);
-        Assert.NotNull(sky.Data.Rain);
-        Assert.Equal("lightflare.tga", sky.Data.Rain!.TextureName);
-        Assert.Equal(50f, sky.Data.Rain.BlockSize);
-        Assert.Equal(16, sky.Data.Rain.StringGrids);
-        Assert.Equal(6, sky.Data.Rain.BeadCount);
-        Assert.Equal(sky.Atm!.Version, sky.Data.Version);
+        var bytes = ms.ToArray();
+        Assert.False(AtmFile.IsAtm(bytes));
+        Assert.Throws<InvalidDataException>(() => AtmFile.Parse(bytes));
+    }
+
+    [Fact]
+    public void Atm_RainRecord_HasTheSameShapeAsTheSkyRainBlock()
+    {
+        // The legacy .ATM and the chunked .SKY describe the same engine structures with two different
+        // layouts. AtmFile owns the .ATM side; the rain fields survive the round trip unchanged.
+        var original = BuildLegacyAtm();
+        var atm = AtmFile.Parse(original);
+        var roundTripped = AtmFile.Parse(AtmFile.ToBytes(atm));
+
+        Assert.Equal("lightflare.tga", Encoding.ASCII.GetString(roundTripped.Rain.TextureName).TrimEnd('\0'));
+        Assert.Equal(50f, roundTripped.Rain.BlockSize);
+        Assert.Equal(16, roundTripped.Rain.StringGrids);
+        Assert.Equal(6, roundTripped.Rain.BeadCount);
+        Assert.Equal(AtmFile.CurrentVersion, roundTripped.Version);
+        Assert.Equal(original, AtmFile.ToBytes(roundTripped));
     }
 
     [Fact]
@@ -756,10 +772,8 @@ public class BinaryFormatTests
         {
             foreach (var path in Directory.GetFiles(atmDir, "*.atm"))
             {
-                var sky = SkyFile.Read(path);
-                Assert.True(sky.IsAtm, path);
-                Assert.NotNull(sky.Data.Rain);
-                Assert.Equal("lightflare.tga", sky.Data.Rain!.TextureName);
+                var atm = AtmFile.Read(path);
+                Assert.Equal("lightflare.tga", Encoding.ASCII.GetString(atm.Rain.TextureName).TrimEnd('\0'));
             }
         }
 
@@ -767,7 +781,6 @@ public class BinaryFormatTests
         if (File.Exists(pluto))
         {
             var sky = SkyFile.Read(pluto);
-            Assert.False(sky.IsAtm);
             Assert.Equal(SkyFile.CurrentVersion, sky.Data.Version);
             Assert.NotNull(sky.Data.Info);
             Assert.NotNull(sky.Data.Dome);

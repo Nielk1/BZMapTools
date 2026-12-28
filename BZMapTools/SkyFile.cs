@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
-using Bz2AtmFile;
 
 namespace Bz2SkyFile;
 
@@ -271,8 +270,7 @@ public sealed class SkyChunk
 ///
 /// <para>
 /// The legacy BZ2 <c>.ATM</c> format is a different container (a raw dump of the engine's live atmosphere
-/// globals, not a chunked file); it is parsed by <see cref="Bz2AtmFile.AtmFile"/> and surfaced via
-/// <see cref="SkyFile.Atm"/> / <see cref="SkyFile.IsAtm"/>.
+/// globals, not a chunked file); it is parsed by <see cref="Bz2AtmFile.AtmFile"/> and is not handled here.
 /// </para>
 ///
 /// <para>
@@ -331,38 +329,29 @@ public sealed class SkyFile
     /// <summary>The sky flags (chunk <c>'FLAG'</c>), or null when the file has none.</summary>
     public int? SkyFlags { get; private set; }
 
-    /// <summary>True when the source bytes were the legacy BZ2 <c>.ATM</c> format (see <see cref="Atm"/>).</summary>
-    public bool IsAtm => Atm is not null;
-
-    /// <summary>
-    /// The parsed legacy BZ2 <c>.ATM</c> atmosphere file, or null when the source was the chunked <c>.SKY</c>
-    /// format. The legacy format is a raw dump of the engine's live atmosphere globals (rain, splash, local
-    /// fog, dome lights and clouds); see <see cref="Bz2AtmFile.AtmFile"/> for the full model.
-    /// </summary>
-    public AtmFileData? Atm { get; private set; }
-
     /// <summary>
     /// The structure-first, usable view of the atmosphere: a tree of decoded sub-structures (the form the
-    /// StrataView editor presents). For a legacy <c>.ATM</c> the rain block is mirrored into
-    /// <see cref="SkyData.Rain"/> at load time, so an ATM and a SKY present the same shape downstream.
+    /// StrataView editor presents).
     /// </summary>
     public SkyData Data { get; private set; } = new SkyData();
 
     #region Reading
 
-    /// <summary>Reads a SKY (or legacy ATM) file from disk.</summary>
+    /// <summary>Reads a chunked <c>.SKY</c> file from disk.</summary>
     public static SkyFile Read(string path) => Read(File.ReadAllBytes(path));
 
-    /// <summary>Reads a SKY (or legacy ATM) file from a byte array.</summary>
+    /// <summary>
+    /// Reads a chunked <c>.SKY</c> file from a byte array. The legacy BZ2 <c>.ATM</c> format is a
+    /// different container and is parsed by <see cref="Bz2AtmFile.AtmFile.Read(byte[])"/> instead.
+    /// </summary>
     public static SkyFile Read(byte[] data)
     {
         if (data is null) throw new ArgumentNullException(nameof(data));
-        if (AtmFile.IsAtm(data)) return FromAtm(data);
         using var stream = new MemoryStream(data, writable: false);
         return Read(stream);
     }
 
-    /// <summary>Reads a SKY (or legacy ATM) file from a stream (the stream is left open; the caller owns it).</summary>
+    /// <summary>Reads a chunked <c>.SKY</c> file from a stream (the stream is left open; the caller owns it).</summary>
     public static SkyFile Read(Stream stream)
     {
         if (stream is null) throw new ArgumentNullException(nameof(stream));
@@ -440,49 +429,6 @@ public sealed class SkyFile
 
         return file;
     }
-
-    /// <summary>
-    /// Parses the legacy BZ2 <c>.ATM</c> atmosphere file (a raw dump of the engine's live atmosphere
-    /// globals) via the dedicated <see cref="Bz2AtmFile.AtmFile"/> parser and wraps it in a <see cref="SkyFile"/>
-    /// so <see cref="SkyFile.Read(byte[])"/> can dispatch to either format transparently. The rain block is
-    /// also mirrored into the structure-first <see cref="SkyData.Rain"/> tree so an ATM and a SKY present the
-    /// same shape downstream.
-    /// </summary>
-    private static SkyFile FromAtm(byte[] data)
-    {
-        var atm = Bz2AtmFile.AtmFile.Parse(data);
-        var file = new SkyFile
-        {
-            Atm = atm,
-            Data =
-            {
-                Rain = ParticleSystemFromAtmRain(atm.Rain),
-                Version = atm.Version,
-            },
-        };
-        return file;
-    }
-
-    /// <summary>Mirrors the legacy ATM rain block into the structure-first <see cref="ParticleSystem"/> shape
-    /// used by the SKY data tree, so an ATM and a SKY present the same shape downstream.</summary>
-    private static ParticleSystem ParticleSystemFromAtmRain(AtmRainInfo rain) => new ParticleSystem
-    {
-        BlockSize = rain.BlockSize,
-        StringGrids = rain.StringGrids,
-        BeadCount = rain.BeadCount,
-        BeadWidth = rain.BeadWidth,
-        BeadHeight = rain.BeadHeight,
-        BeadSpeed = rain.BeadSpeed,
-        Color = new[] { rain.BeadColor.B, rain.BeadColor.G, rain.BeadColor.R, rain.BeadColor.A },
-        TextureName = Encoding.ASCII.GetString(rain.TextureName).TrimEnd('\0'),
-        Modulate = rain.Modulate,
-        StringAngle = rain.StringAngle,
-        OnPeriod = rain.OnPeriod,
-        OffPeriod = rain.OffPeriod,
-        MinDist = rain.MinDist,
-        CutDist = rain.CutDist,
-        MaxDist = rain.MaxDist,
-    };
 
     /// <summary>
     /// Parses an environment/dome block (chunk <c>'EMOD'</c>). The leading four bytes are the engine's
@@ -707,14 +653,14 @@ public sealed class SkyFile
 
     #region Writing
 
-    /// <summary>Writes the SKY (or legacy ATM) file to disk.</summary>
+    /// <summary>Writes the <c>.SKY</c> file to disk.</summary>
     public void Write(string path)
     {
         using var stream = File.Create(path);
         Write(stream);
     }
 
-    /// <summary>Writes the SKY (or legacy ATM) file to a byte array.</summary>
+    /// <summary>Writes the <c>.SKY</c> file to a byte array.</summary>
     public byte[] ToBytes()
     {
         using var stream = new MemoryStream();
@@ -725,13 +671,12 @@ public sealed class SkyFile
     /// <summary>
     /// Writes the file to a stream (the stream is left open for the caller). A chunked <c>.SKY</c> is
     /// serialised from <see cref="Chunks"/> (which always carries the leading <c>'SKY_'</c> version chunk
-    /// read from the source file); the legacy <c>.ATM</c> format is serialised from <see cref="Atm"/>.
+    /// read from the source file).
     /// </summary>
     public void Write(Stream stream)
     {
         if (stream is null) throw new ArgumentNullException(nameof(stream));
-        if (IsAtm) WriteAtm(stream);
-        else WriteChunks(stream);
+        WriteChunks(stream);
     }
 
     /// <summary>
@@ -743,13 +688,6 @@ public sealed class SkyFile
         if (stream is null) throw new ArgumentNullException(nameof(stream));
         using var writer = new BinaryWriter(stream, Encoding.Default, leaveOpen: true);
         foreach (var chunk in Chunks) WriteChunk(writer, chunk);
-    }
-
-    /// <summary>Writes the legacy BZ2 <c>.ATM</c> container from <see cref="Atm"/> (no-op when not an ATM).</summary>
-    private void WriteAtm(Stream stream)
-    {
-        if (Atm is null) return;
-        Bz2AtmFile.AtmFile.Write(stream, Atm);
     }
 
     private static void WriteChunk(BinaryWriter writer, SkyChunk chunk)
