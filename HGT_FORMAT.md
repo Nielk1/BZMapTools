@@ -27,8 +27,8 @@ starting at the southwest corner of the zone.
 Each height entry is a **16-bit little-endian** bitfield:
 
 ```
- 15 14 13 12 11          0
-[C T][ U ][---- Height ----]
+15 14 13 12 11               0
+[C T] [ U ] [---- Height ----]
 ```
 
 | Bits | Field | Meaning |

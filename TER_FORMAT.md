@@ -53,15 +53,6 @@ in BZCC.
 BZCC (v4–v6) is the **native-resolution** format: the on-disk cluster is already
 16×16, no upsampling.
 
-There are **two more legacy families** that BZCC also loads but which are **not
-part of this library** (no `TERR` header):
-
-* **BZ1** – 128-grid HGT zones.
-* **BZ98R / HG2** – zoned height data with its own zone file header.
-
-Both are height-only legacy maps; they have no color/alpha/cell/layer info and are
-out of scope for this library.
-
 ---
 
 ## 2. File header
